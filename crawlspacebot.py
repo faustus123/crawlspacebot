@@ -336,6 +336,8 @@ def get_network_stats():
 
 
 previous_network = get_network_stats()
+gateway_failures = 0
+wifi_reconnect_attempts = 0
 
 
 def get_wifi_rssi():
@@ -349,13 +351,62 @@ def get_wifi_rssi():
 	return None
 
 
+def get_gateway_status():
+	gateway = None
+	try:
+		for line in open('/proc/net/route'):
+			fields = line.split()
+			if len(fields) >= 8 and fields[1] == '00000000' and int(fields[3], 16) & 0x3:
+				gateway = '.'.join(str(int(fields[2][i:i+2], 16)) for i in range(6, -1, -2))
+				break
+	except (OSError, ValueError, IndexError):
+		pass
+	gateway_reachable = False
+	if gateway:
+		try:
+			result = subprocess.run(
+				['ping', '-c', '1', '-W', '1', gateway],
+				stdout=subprocess.DEVNULL,
+				stderr=subprocess.DEVNULL,
+				timeout=2
+			)
+			gateway_reachable = result.returncode == 0
+		except (OSError, subprocess.TimeoutExpired):
+			pass
+	return gateway, gateway_reachable
+
+
+def get_wifi_link_state():
+	try:
+		with open('/sys/class/net/wlan0/operstate') as operstate:
+			return operstate.read().strip()
+	except OSError:
+		return 'unknown'
+
+
 def telemetry_thread():
-	global Done
+	global Done, gateway_failures, wifi_reconnect_attempts
 	publisher = context.socket(zmq.PUB)
 	publisher.setsockopt(zmq.LINGER, 0)
 	publisher.bind("tcp://*:%d" % TELEMETRY_PORT)
 	global previous_cpu, previous_network
 	while not Done:
+		gateway, gateway_reachable = get_gateway_status()
+		if gateway_reachable:
+			gateway_failures = 0
+		else:
+			gateway_failures += 1
+			if gateway_failures == 3:
+				try:
+					subprocess.run(
+						['wpa_cli', '-i', 'wlan0', 'reassociate'],
+						stdout=subprocess.DEVNULL,
+						stderr=subprocess.DEVNULL,
+						timeout=3
+					)
+					wifi_reconnect_attempts += 1
+				except (OSError, subprocess.TimeoutExpired):
+					pass
 		current_cpu = read_cpu_usage()
 		current_network = get_network_stats()
 		cpu_percent = None
@@ -387,6 +438,10 @@ def telemetry_thread():
 			'rx_bytes_per_2s': rx_delta,
 			'tx_bytes_per_2s': tx_delta,
 			'wifi_rssi_dbm': get_wifi_rssi(),
+			'wifi_link_state': get_wifi_link_state(),
+			'wifi_gateway': gateway,
+			'wifi_gateway_reachable': gateway_reachable,
+			'wifi_reconnect_attempts': wifi_reconnect_attempts,
 			'video_running': bool(video_stream_proc and video_stream_proc.poll() is None),
 			'target_fps': int(video_modes[video_mode_idx % len(video_modes)].split('framerate ')[1].split()[0]) if 'framerate ' in video_modes[video_mode_idx % len(video_modes)] else None,
 		}

@@ -97,7 +97,8 @@ rpicam-vid -t 0 -n --listen --mode 2592:1944 \
 
 On Mac, `crawlspacebot_control.py` opens an embedded OpenCV window and
 displays received FPS, control round-trip latency, Pi CPU/RAM, network
-I/O, Wi-Fi RSSI, and target FPS over the video. Press `q` or Ctrl-C to exit.
+I/O, Wi-Fi RSSI, gateway reachability, reassociation attempts, and target
+FPS over the video. Press `q` or Ctrl-C to exit.
 
 The robot control connection uses TCP port 7141. Video uses 7140.
 The active video configuration is temporarily restored to the original

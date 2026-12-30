@@ -118,10 +118,11 @@ print(message)
 telemetry = {}
 telemetry_lock = threading.Lock()
 latency_ms = None
+telemetry_received_at = 0
 
 
 def telemetry_receiver():
-	global telemetry, latency_ms
+	global telemetry, telemetry_received_at
 	subscriber = context.socket(zmq.SUB)
 	subscriber.setsockopt(zmq.LINGER, 0)
 	subscriber.setsockopt(zmq.RCVTIMEO, 1000)
@@ -132,6 +133,7 @@ def telemetry_receiver():
 			payload = subscriber.recv_json()
 			with telemetry_lock:
 				telemetry = payload
+				telemetry_received_at = time.monotonic()
 		except zmq.Again:
 			pass
 
@@ -283,20 +285,33 @@ if cv2 is None or np is None:
 
 capture = cv2.VideoCapture("tcp://{}:{}".format(host, VIDEO_PORT))
 capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+capture.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3000)
+capture.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 3000)
 cv2.namedWindow("Crawlspacebot", cv2.WINDOW_NORMAL)
 
 received_frames = 0
 frame_window_start = time.monotonic()
 received_fps = 0.0
 stopping = False
+last_frame_at = None
+last_capture_attempt = time.monotonic()
 
 try:
 	while True:
 		ok, frame = capture.read()
 		if ok:
 			received_frames += 1
+			last_frame_at = time.monotonic()
 		else:
 			frame = None
+			now = time.monotonic()
+			if now - last_capture_attempt >= 2.0:
+				capture.release()
+				capture = cv2.VideoCapture("tcp://{}:{}".format(host, VIDEO_PORT))
+				capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+				capture.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 3000)
+				capture.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 3000)
+				last_capture_attempt = now
 
 		now = time.monotonic()
 		if now - frame_window_start >= 1.0:
@@ -309,13 +324,22 @@ try:
 
 		with telemetry_lock:
 			current = dict(telemetry)
+			telemetry_age = time.monotonic() - telemetry_received_at
+		if not telemetry or telemetry_age > 6.0:
+			telemetry_status = "Telemetry: stale"
+		else:
+			telemetry_status = "Telemetry: live"
 		lines = [
 			"Received FPS: %.1f" % received_fps,
 			"Control RTT: %s" % ("%.1f ms" % latency_ms if latency_ms is not None else "timeout"),
+			telemetry_status,
+			"Stream: %s" % ("live" if last_frame_at and time.monotonic() - last_frame_at < 3.0 else "no recent frames"),
 			"Pi CPU: %s" % ("%s%%" % current['cpu_percent'] if current.get('cpu_percent') is not None else "n/a"),
 			"Pi RAM available: %s" % ("%s MB" % current['available_ram_mb'] if current.get('available_ram_mb') is not None else "n/a"),
 			"Network RX/TX per 2s: %s / %s bytes" % (current.get('rx_bytes_per_2s', 'n/a'), current.get('tx_bytes_per_2s', 'n/a')),
 			"Wi-Fi RSSI: %s" % ("%s dBm" % current['wifi_rssi_dbm'] if current.get('wifi_rssi_dbm') is not None else "n/a"),
+			"Gateway: %s" % ("reachable" if current.get('wifi_gateway_reachable') else "unreachable"),
+			"Wi-Fi reassociate attempts: %s" % current.get('wifi_reconnect_attempts', 0),
 			"Target FPS: %s" % (current.get('target_fps', 'n/a')),
 		]
 		y = 28
