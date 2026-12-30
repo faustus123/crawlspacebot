@@ -73,6 +73,7 @@ crontab crawlspacebot/crontab.pi
 
 Run manually with `python3 crawlspacebot.py -v` to print telemetry every
 2 seconds. Repeat `-v` (`-vv`) for higher verbosity; the default is level 1.
+Press Ctrl-C to stop the robot controller and motors cleanly.
 
 This should setup a crontab with the following line:
 ~~~

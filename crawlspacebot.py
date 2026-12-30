@@ -353,6 +353,20 @@ gateway_failures = 0
 wifi_reconnect_attempts = 0
 
 
+def get_wifi_interface():
+	try:
+		for line in open('/proc/net/wireless'):
+			fields = line.split()
+			if len(fields) >= 4:
+				return fields[0].rstrip(':')
+	except OSError:
+		pass
+	for interface in os.listdir('/sys/class/net'):
+		if interface.startswith('wl'):
+			return interface
+	return 'wlan0'
+
+
 def get_wifi_rssi():
 	try:
 		for line in open('/proc/net/wireless'):
@@ -390,8 +404,9 @@ def get_gateway_status():
 
 
 def get_wifi_link_state():
+	interface = get_wifi_interface()
 	try:
-		with open('/sys/class/net/wlan0/operstate') as operstate:
+		with open('/sys/class/net/{}/operstate'.format(interface)) as operstate:
 			return operstate.read().strip()
 	except OSError:
 		return 'unknown'
@@ -412,7 +427,7 @@ def telemetry_thread():
 			if gateway_failures == 3:
 				try:
 					subprocess.run(
-						['wpa_cli', '-i', 'wlan0', 'reassociate'],
+						['wpa_cli', '-i', get_wifi_interface(), 'reassociate'],
 						stdout=subprocess.DEVNULL,
 						stderr=subprocess.DEVNULL,
 						timeout=3
@@ -501,6 +516,7 @@ def StopAllThreads():
 context = zmq.Context()
 socket = context.socket(zmq.ROUTER)
 socket.setsockopt(zmq.SNDHWM, 10)
+socket.setsockopt(zmq.RCVTIMEO, 500)
 socket.bind("tcp://*:%d" % CONTROL_PORT)
 
 print("Listening on port %d ..." % CONTROL_PORT)
@@ -508,11 +524,22 @@ print("Listening on port %d ..." % CONTROL_PORT)
 StartVideoStream()
 StartAllThreads()
 
+def request_shutdown(signum, frame):
+	global Done
+	print("\nShutdown requested")
+	Done = True
+	StopMotors()
+
+signal.signal(signal.SIGINT, request_shutdown)
+signal.signal(signal.SIGTERM, request_shutdown)
 
 # Server loop
 while not Done:
 	#  Wait for next request from client
-	client_id, sequence, command = socket.recv_multipart()
+	try:
+		client_id, sequence, command = socket.recv_multipart()
+	except zmq.Again:
+		continue
 	sequence = sequence.decode()
 	command = command.decode()
 	routine_commands = (
