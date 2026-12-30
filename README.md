@@ -106,6 +106,9 @@ default video profile is intentionally conservative; press Start on the
 controller to advance through the higher-resolution profiles if the link
 remains stable.
 
+`crawlspacebot_control.py` launches `ffplay` automatically. Slow motor mode
+provides 50 percent power; holding the right trigger enables full power.
+
 
 
 TROUBLESHOOTING:

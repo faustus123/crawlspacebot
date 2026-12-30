@@ -415,7 +415,8 @@ while not Done:
 		mess = 'Unknown command: ' + command
 	
 	print(mess)
-	socket.send_multipart([client_id, sequence.encode(), mess.encode()])
+	if sequence != "0":
+		socket.send_multipart([client_id, sequence.encode(), mess.encode()])
 
 # Cleanup
 StopMotors()

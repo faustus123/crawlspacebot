@@ -6,6 +6,8 @@
 import zmq
 import time
 import sys
+import shlex
+import subprocess
 import hid
 from datetime import datetime
 
@@ -65,6 +67,7 @@ socket.setsockopt(zmq.LINGER, 0)
 socket.setsockopt(zmq.SNDTIMEO, 500)
 socket.setsockopt(zmq.RCVTIMEO, 750)
 socket.setsockopt(zmq.SNDHWM, 10)
+socket.setsockopt(zmq.RCVHWM, 10)
 bind_addr = "tcp://{}:{}".format(host, CONTROL_PORT)
 print( 'Binding to: ' + bind_addr)
 socket.connect(bind_addr)
@@ -74,7 +77,7 @@ command_sequence = 0
 def SendCommand(command, wait_for_reply=True):
 	global command_sequence
 	command_sequence += 1
-	sequence = str(command_sequence)
+	sequence = str(command_sequence) if wait_for_reply else "0"
 	try:
 		socket.send_multipart([sequence.encode(), command.encode()])
 		if not wait_for_reply:
@@ -111,10 +114,13 @@ print(message)
 # cmd = 'ffplay tcp://'+host+':7140 -vf "setpts=N/30" -fflags nobuffer -flags low_delay -framedrop'
 cmd = ('ffplay tcp://{}:{} -probesize 32 -analyzeduration 0 '
 	'-fflags nobuffer -flags low_delay -framedrop').format(host, VIDEO_PORT)
-print('Please launch video monitor with:')
-print('   ' + ' '.join(cmd.split()))
-video_stream_proc = None
-#video_stream_proc = subprocess.Popen(cmd)
+print('Launching video monitor:')
+print('   ' + cmd)
+try:
+	video_stream_proc = subprocess.Popen(shlex.split(cmd))
+except OSError as error:
+	print('Unable to launch ffplay: {}'.format(error))
+	video_stream_proc = None
 
 # Setup HID (game controller)
 # Find Logitech device
@@ -168,7 +174,7 @@ else:
 			last_L3 = state['L3']
 			if (last_camera_angleV!=camera_angleV) or (last_camera_angleH!=camera_angleH):
 				# Send command to robot iff camera angles have changed
-				message = SendCommand('set_camera_angles %f %f' % (camera_angleH, camera_angleV))
+				message = SendCommand('set_camera_angles %f %f' % (camera_angleH, camera_angleV), False)
 
 			# Emergency pusher angle
 			last_emergency_pusher_angle = emergency_pusher_angle
@@ -176,7 +182,7 @@ else:
 			if state['button_A']: emergency_pusher_angle -= 0.03
 			emergency_pusher_angle = max(emergency_pusher_parked, min( emergency_pusher_angle, emergency_pusher_full))
 			if last_emergency_pusher_angle != emergency_pusher_angle :
-				message = SendCommand('set_emergency_pusher_angle %f' % (emergency_pusher_angle))
+				message = SendCommand('set_emergency_pusher_angle %f' % (emergency_pusher_angle), False)
 				time.sleep(0.020)
 				if emergency_pusher_angle == emergency_pusher_parked:
 					message = SendCommand('stop_emergency_pusher_servo', False)
@@ -223,13 +229,18 @@ else:
 			
 			# Right trigger goes at fast speed. Otherwise, go slow
 			if not state['trigger_right']:
-				treadR = treadR / 4.0
-				treadL = treadL / 4.0
+				treadR = treadR * 0.50
+				treadL = treadL * 0.50
 			
 			# If tread power has changed since last time, send new values.
 			time_since_last_move = (datetime.now() - last_move_command_send_time).total_seconds()
 			tread_changed = (last_treadL != treadL) or (last_treadR != treadR)
-			if (tread_changed and time_since_last_move >= 0.05) or (time_since_last_move >= 1.0):
+			treads_stopped = treadL == 0.0 and treadR == 0.0
+			treads_were_moving = last_treadL != 0.0 or last_treadR != 0.0
+			if treads_stopped and treads_were_moving:
+				last_move_command_send_time = datetime.now()
+				message = SendCommand('stop_motors', False)
+			elif (tread_changed and time_since_last_move >= 0.05) or (time_since_last_move >= 1.0):
 				# If tread power for both is zero, tell PWM to stop
 				# Otherwise send new motor values
 				last_move_command_send_time = datetime.now()
