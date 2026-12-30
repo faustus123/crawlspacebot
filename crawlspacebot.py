@@ -8,6 +8,8 @@ import signal
 import zmq
 import time
 import sys
+import argparse
+import json
 import subprocess
 import threading
 from datetime import datetime
@@ -26,6 +28,17 @@ os.environ["GPIOZERO_PIN_FACTORY"] = "pigpio"
 
 import RPi.GPIO as GPIO
 from gpiozero import DigitalOutputDevice, PWMOutputDevice, Servo
+
+
+parser = argparse.ArgumentParser(description='Crawlspace robot controller')
+parser.add_argument(
+	'-v', '--verbose',
+	action='count',
+	default=1,
+	help='increase output verbosity (repeat for more detail)'
+)
+args = parser.parse_args()
+verbosity = args.verbose
 
 
 CONTROL_PORT = 7141
@@ -446,6 +459,8 @@ def telemetry_thread():
 			'target_fps': int(video_modes[video_mode_idx % len(video_modes)].split('framerate ')[1].split()[0]) if 'framerate ' in video_modes[video_mode_idx % len(video_modes)] else None,
 		}
 		publisher.send_json(payload)
+		if verbosity >= 2:
+			print('Telemetry: ' + json.dumps(payload, sort_keys=True))
 		time.sleep(2)
 	publisher.close()
 

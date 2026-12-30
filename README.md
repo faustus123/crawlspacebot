@@ -71,6 +71,9 @@ git clone https://github.com/faustus123/crawlspacebot
 crontab crawlspacebot/crontab.pi
 ~~~
 
+Run manually with `python3 crawlspacebot.py -v` to print telemetry every
+2 seconds. Repeat `-v` (`-vv`) for higher verbosity; the default is level 1.
+
 This should setup a crontab with the following line:
 ~~~
 @reboot ${HOME}/.venv/bin/python3 ${HOME}/crawlspacebot/crawlspacebot.py
