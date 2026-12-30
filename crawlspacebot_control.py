@@ -6,13 +6,20 @@
 import zmq
 import time
 import sys
-import shlex
-import subprocess
 import hid
+import threading
+import signal
 from datetime import datetime
+try:
+	import cv2
+	import numpy as np
+except ImportError:
+	cv2 = None
+	np = None
 
 host = "192.168.1.2"
 CONTROL_PORT = 7141
+TELEMETRY_PORT = 7142
 VIDEO_PORT = 7140
 
 if len(sys.argv) > 1:
@@ -108,179 +115,221 @@ message = SendCommand('set_tread_power %f %f' % (treadL, treadR))
 message = SendCommand('start_video_stream')
 print(message)
 
-# Open video window to receive stream
-time.sleep(2.0)
-cmd = ('ffplay -loglevel info -i tcp://{}:{} '
-	'-fflags nobuffer -flags low_delay -framedrop').format(host, VIDEO_PORT)
-print('Launching video monitor:')
-print('   ' + cmd)
-try:
-	video_stream_proc = subprocess.Popen(shlex.split(cmd))
-except OSError as error:
-	print('Unable to launch ffplay: {}'.format(error))
-	video_stream_proc = None
+telemetry = {}
+telemetry_lock = threading.Lock()
+latency_ms = None
 
-def monitor_ffplay():
-	global video_stream_proc
+
+def telemetry_receiver():
+	global telemetry, latency_ms
+	subscriber = context.socket(zmq.SUB)
+	subscriber.setsockopt(zmq.LINGER, 0)
+	subscriber.setsockopt(zmq.RCVTIMEO, 1000)
+	subscriber.connect("tcp://{}:%d" % (host, TELEMETRY_PORT))
+	subscriber.setsockopt(zmq.SUBSCRIBE, b"")
 	while True:
-		if video_stream_proc:
-			if video_stream_proc.poll() is not None:
-				print('ffplay exited (code {}). Restarting in 2 seconds...'.format(
-					video_stream_proc.returncode))
-				time.sleep(2)
-				try:
-					video_stream_proc = subprocess.Popen(shlex.split(cmd))
-				except OSError as error:
-					print('Unable to restart ffplay: {}'.format(error))
-					video_stream_proc = None
-		time.sleep(1)
+		try:
+			payload = subscriber.recv_json()
+			with telemetry_lock:
+				telemetry = payload
+		except zmq.Again:
+			pass
 
-threading.Thread(target=monitor_ffplay, daemon=True).start()
 
-# Setup HID (game controller)
-# Find Logitech device
-vendor_id = 0x0
-product_id = 0x0
-gamepad = None
-state = None
-for d in hid.enumerate():
-	if d['product_string'] == 'Logitech Dual Action':
-		vendor_id  = int(d['vendor_id' ])
-		product_id = int(d['product_id'])
-		print('Found Logictech gamepad: vendor_id:0x%x product_id:0x%x' % (vendor_id, product_id))
-		gamepad = hid.Device(vid=vendor_id, pid=product_id)
-		gamepad.nonblocking = True
-#		gamepad = hid.device()
-#		gamepad.open(vendor_id, product_id)
-#		gamepad.set_nonblocking(True)
-if not gamepad:
-	print('Unable to find gamepad!')
-else:
+def ping_thread():
+	global latency_ms
+	pinger = context.socket(zmq.DEALER)
+	pinger.setsockopt(zmq.LINGER, 0)
+	pinger.setsockopt(zmq.SNDHWM, 2)
+	pinger.setsockopt(zmq.RCVHWM, 2)
+	pinger.setsockopt(zmq.SNDTIMEO, 500)
+	pinger.setsockopt(zmq.RCVTIMEO, 750)
+	pinger.connect("tcp://{}:%d" % (host, CONTROL_PORT))
+	sequence = 0
+	while True:
+		sequence += 1
+		seq = str(sequence)
+		started = time.monotonic()
+		try:
+			pinger.send_multipart([seq.encode(), b"ping"])
+			reply_sequence, reply = pinger.recv_multipart()
+			if reply_sequence.decode() == seq:
+				latency_ms = round((time.monotonic() - started) * 1000.0, 1)
+		except zmq.Again:
+			latency_ms = None
+		time.sleep(2)
+
+
+threading.Thread(target=telemetry_receiver, daemon=True).start()
+threading.Thread(target=ping_thread, daemon=True).start()
+
+
+def controller_thread():
+	global camera_angleV, camera_angleH, treadL, treadR
+	global laserOn, headlightOn, headlightPower, emergency_pusher_angle
+	global last_move_command_send_time
+
+	vendor_id = 0x0
+	product_id = 0x0
+	gamepad = None
+	state = None
+	for d in hid.enumerate():
+		if d['product_string'] == 'Logitech Dual Action':
+			vendor_id = int(d['vendor_id'])
+			product_id = int(d['product_id'])
+			print('Found Logictech gamepad: vendor_id=0x%x product_id=0x%x' % (vendor_id, product_id))
+			gamepad = hid.Device(vid=vendor_id, pid=product_id)
+			gamepad.nonblocking = True
+	if not gamepad:
+		print('Unable to find gamepad!')
+		return
+
 	last_R3 = False
 	last_L3 = False
 	last_start = False
+	message = None
 	while True:
 		report = gamepad.read(512)
 		if report:
 			state = LogitechReportToState(report)
 		else:
-			#state = None
 			time.sleep(0.050)
-			#print('Unable to get controller state')
-		if state:
-			
-			# Camera angle
-			last_camera_angleV = camera_angleV
-			last_camera_angleH = camera_angleH
-			if state['dpad_up'   ]: camera_angleV -= 0.002
-			if state['dpad_down' ]: camera_angleV += 0.002
-			if state['dpad_left' ]: camera_angleH += 0.002
-			if state['dpad_right']: camera_angleH -= 0.002
-			camera_angleV = max(-1.0, min( camera_angleV, 1.0))
-			camera_angleH = max(-1.0, min( camera_angleH, 1.0))
-			if state['back']:
-				# Remember current camera angles as "center"
-				camera_angleV_center =  camera_angleV
-				camera_angleH_center =  camera_angleH
-			if (last_L3 != state['L3']) and (last_L3 == False):
-				# Move camera angles to "center"
-				camera_angleV = camera_angleV_center
-				camera_angleH = camera_angleH_center
-			last_L3 = state['L3']
-			if (last_camera_angleV!=camera_angleV) or (last_camera_angleH!=camera_angleH):
-				# Send command to robot iff camera angles have changed
-				message = SendCommand('set_camera_angles %f %f' % (camera_angleH, camera_angleV), False)
+		if not state:
+			continue
 
-			# Emergency pusher angle
-			last_emergency_pusher_angle = emergency_pusher_angle
-			if state['button_Y']: emergency_pusher_angle += 0.03
-			if state['button_A']: emergency_pusher_angle -= 0.03
-			emergency_pusher_angle = max(emergency_pusher_parked, min( emergency_pusher_angle, emergency_pusher_full))
-			if last_emergency_pusher_angle != emergency_pusher_angle :
-				message = SendCommand('set_emergency_pusher_angle %f' % (emergency_pusher_angle), False)
-				time.sleep(0.020)
-				if emergency_pusher_angle == emergency_pusher_parked:
-					message = SendCommand('stop_emergency_pusher_servo', False)
+		last_camera_angleV = camera_angleV
+		last_camera_angleH = camera_angleH
+		if state['dpad_up']: camera_angleV -= 0.002
+		if state['dpad_down']: camera_angleV += 0.002
+		if state['dpad_left']: camera_angleH += 0.002
+		if state['dpad_right']: camera_angleH -= 0.002
+		camera_angleV = max(-1.0, min(camera_angleV, 1.0))
+		camera_angleH = max(-1.0, min(camera_angleH, 1.0))
+		if (last_L3 != state['L3']) and (last_L3 == False):
+			camera_angleV = camera_angleV_center
+			camera_angleH = camera_angleH_center
+		last_L3 = state['L3']
+		if (last_camera_angleV != camera_angleV) or (last_camera_angleH != camera_angleH):
+			SendCommand('set_camera_angles %f %f' % (camera_angleH, camera_angleV), False)
 
-			# Laser
-			if state['button_B'] != laserOn :
-				laserOn = state['button_B']
-				if laserOn:
-					message = SendCommand('set_laser_on', False)
-				else:
-					message = SendCommand('set_laser_off', False)
-			
-			# Headlight
-			if (last_R3 != state['R3']) and (last_R3 == False):
-				headlightOn = not headlightOn
-				if headlightOn:
-					message = SendCommand('set_headlight_on', False)
-				else:
-					message = SendCommand('set_headlight_off', False)
-			last_R3 = state['R3']
-			last_headlightPower = headlightPower
-			if state['bumper_right']: headlightPower += 0.01
-			if state['bumper_left' ]: headlightPower -= 0.01
-			headlightPower = max(0.0, min( headlightPower, 1.0))
-			if headlightPower != last_headlightPower:
-				message = SendCommand('set_headlight_power %f' % headlightPower, False)
-			
-			# Tank treads
-			last_treadL = treadL
-			last_treadR = treadR
-			treadL = -state['left_joy_V']
-			treadR = -state['right_joy_V']
-			
-			# Deadband so wheels don't turn when joystick close to middle
-			deadband = 0.1
-			if abs(treadL) < deadband : treadL = 0.0
-			if abs(treadR) < deadband : treadR = 0.0
-			
-			# Left trigger forces motors to sync so we go straight forward/backward
-			if state['trigger_left']:
-				asym = treadR
-				treadR = treadL + asym
-				treadL = treadL - asym
-			
-			# Right trigger goes at fast speed. Otherwise, go slow
-			if not state['trigger_right']:
-				treadR = treadR * 0.50
-				treadL = treadL * 0.50
-			
-			# If tread power has changed since last time, send new values.
-			time_since_last_move = (datetime.now() - last_move_command_send_time).total_seconds()
-			tread_changed = (last_treadL != treadL) or (last_treadR != treadR)
-			treads_stopped = treadL == 0.0 and treadR == 0.0
-			treads_were_moving = last_treadL != 0.0 or last_treadR != 0.0
-			if treads_stopped and treads_were_moving:
-				last_move_command_send_time = datetime.now()
-				message = SendCommand('stop_motors', False)
-			elif (tread_changed and time_since_last_move >= 0.05) or (time_since_last_move >= 1.0):
-				# If tread power for both is zero, tell PWM to stop
-				# Otherwise send new motor values
-				last_move_command_send_time = datetime.now()
-				if (treadL==0.0) and (treadR==0.0):
-					message = SendCommand('stop_motors', False)
-				else:
-					message = SendCommand('set_tread_power %f %f' % (treadL, treadR), False)
+		last_emergency_pusher_angle = emergency_pusher_angle
+		if state['button_Y']: emergency_pusher_angle += 0.03
+		if state['button_A']: emergency_pusher_angle -= 0.03
+		emergency_pusher_angle = max(emergency_pusher_parked, min(emergency_pusher_angle, emergency_pusher_full))
+		if last_emergency_pusher_angle != emergency_pusher_angle:
+			SendCommand('set_emergency_pusher_angle %f' % emergency_pusher_angle, False)
+			time.sleep(0.020)
+			if emergency_pusher_angle == emergency_pusher_parked:
+				SendCommand('stop_emergency_pusher_servo', False)
 
-			# Stop all motors (stops sending PWM, motors will start as soon as new values sent)
-			if state['button_X']:
-				message = SendCommand('stop_camera_servos', False)
-				message = SendCommand('stop_motors', False)
+		if state['button_B'] != laserOn:
+			laserOn = state['button_B']
+			SendCommand('set_laser_on' if laserOn else 'set_laser_off', False)
 
-			# Cycle video quality once per button press.
-			if state['start'] and not last_start:
-				message = SendCommand('reset_tread_threads', False)
-				print(message)
-				message = SendCommand('change_video_mode')
-				print(message)
-			last_start = state['start']
-				
+		if (last_R3 != state['R3']) and (last_R3 == False):
+			headlightOn = not headlightOn
+			SendCommand('set_headlight_on' if headlightOn else 'set_headlight_off', False)
+		last_R3 = state['R3']
+		last_headlightPower = headlightPower
+		if state['bumper_right']: headlightPower += 0.01
+		if state['bumper_left']: headlightPower -= 0.01
+		headlightPower = max(0.0, min(headlightPower, 1.0))
+		if headlightPower != last_headlightPower:
+			SendCommand('set_headlight_power %f' % headlightPower, False)
 
-			if message : print(message)
-			message = None
+		last_treadL = treadL
+		last_treadR = treadR
+		treadL = -state['left_joy_V']
+		treadR = -state['right_joy_V']
+		if abs(treadL) < 0.1: treadL = 0.0
+		if abs(treadR) < 0.1: treadR = 0.0
+		if state['trigger_left']:
+			asym = treadR
+			treadR = treadL + asym
+			treadL = treadL - asym
+		if not state['trigger_right']:
+			treadR *= 0.50
+			treadL *= 0.50
 
-# Close video monitor
-if video_stream_proc:
-	video_stream_proc.kill()
+		time_since_last_move = (datetime.now() - last_move_command_send_time).total_seconds()
+		tread_changed = (last_treadL != treadL) or (last_treadR != treadR)
+		treads_stopped = treadL == 0.0 and treadR == 0.0
+		treads_were_moving = last_treadL != 0.0 or last_treadR != 0.0
+		if treads_stopped and treads_were_moving:
+			last_move_command_send_time = datetime.now()
+			SendCommand('stop_motors', False)
+		elif (tread_changed and time_since_last_move >= 0.05) or (time_since_last_move >= 1.0):
+			last_move_command_send_time = datetime.now()
+			if treads_stopped:
+				SendCommand('stop_motors', False)
+			else:
+				SendCommand('set_tread_power %f %f' % (treadL, treadR), False)
+
+		if state['button_X']:
+			SendCommand('stop_camera_servos', False)
+			SendCommand('stop_motors', False)
+
+		if state['start'] and not last_start:
+			SendCommand('reset_tread_threads', False)
+			SendCommand('change_video_mode')
+		last_start = state['start']
+
+
+threading.Thread(target=controller_thread, daemon=True).start()
+
+if cv2 is None or np is None:
+	print('OpenCV and NumPy are required: pip install opencv-python numpy')
+	raise SystemExit(1)
+
+capture = cv2.VideoCapture("tcp://{}:{}".format(host, VIDEO_PORT))
+capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+cv2.namedWindow("Crawlspacebot", cv2.WINDOW_NORMAL)
+
+received_frames = 0
+frame_window_start = time.monotonic()
+received_fps = 0.0
+stopping = False
+
+try:
+	while True:
+		ok, frame = capture.read()
+		if ok:
+			received_frames += 1
+		else:
+			frame = None
+
+		now = time.monotonic()
+		if now - frame_window_start >= 1.0:
+			received_fps = received_frames / (now - frame_window_start)
+			received_frames = 0
+			frame_window_start = now
+
+		if frame is None:
+			frame = np.zeros((480, 640, 3), dtype=np.uint8)
+
+		with telemetry_lock:
+			current = dict(telemetry)
+		lines = [
+			"Received FPS: %.1f" % received_fps,
+			"Control RTT: %s" % ("%.1f ms" % latency_ms if latency_ms is not None else "timeout"),
+			"Pi CPU: %s" % ("%s%%" % current['cpu_percent'] if current.get('cpu_percent') is not None else "n/a"),
+			"Pi RAM available: %s" % ("%s MB" % current['available_ram_mb'] if current.get('available_ram_mb') is not None else "n/a"),
+			"Network RX/TX per 2s: %s / %s bytes" % (current.get('rx_bytes_per_2s', 'n/a'), current.get('tx_bytes_per_2s', 'n/a')),
+			"Wi-Fi RSSI: %s" % ("%s dBm" % current['wifi_rssi_dbm'] if current.get('wifi_rssi_dbm') is not None else "n/a"),
+			"Target FPS: %s" % (current.get('target_fps', 'n/a')),
+		]
+		y = 28
+		for line in lines:
+			cv2.putText(frame, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
+			cv2.putText(frame, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
+			y += 24
+		cv2.imshow("Crawlspacebot", frame)
+		key = cv2.waitKey(1) & 0xFF
+		if key in (27, ord('q')):
+			break
+except KeyboardInterrupt:
+	pass
+finally:
+	SendCommand('stop_motors', False)
+	capture.release()
+	cv2.destroyAllWindows()

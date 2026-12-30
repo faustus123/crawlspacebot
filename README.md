@@ -78,10 +78,10 @@ This should setup a crontab with the following line:
 
 On the mac, make sure the ffmpeg and zmq packages are installed
 ~~~bash
-brew install ffmpeg hidapi
+brew install hidapi
 python3 -m venv venv
 source venv/bin/activate
-pip3 install pyzmq hid
+pip3 install pyzmq hid opencv-python numpy
 ~~~
 
 
@@ -95,16 +95,16 @@ rpicam-vid -t 0 -n --listen --mode 2592:1944 \
   -o tcp://0.0.0.0:7140
 ~~~
 
-On Mac:
-~~~
-ffplay -loglevel info -i tcp://ROBOT_IP:7140 -fflags nobuffer -flags low_delay -framedrop
-~~~
+On Mac, `crawlspacebot_control.py` opens an embedded OpenCV window and
+displays received FPS, control round-trip latency, Pi CPU/RAM, network
+I/O, Wi-Fi RSSI, and target FPS over the video. Press `q` or Ctrl-C to exit.
 
 The robot control connection uses TCP port 7141. Video uses 7140.
 The active video configuration is temporarily restored to the original
 1296x972 H.264/TCP profile for performance comparison.
 
-`crawlspacebot_control.py` launches `ffplay` automatically. Slow motor mode
+`crawlspacebot_control.py` opens an embedded OpenCV video window. It also
+shows 2-second Pi telemetry and control round-trip latency. Slow motor mode
 provides 50 percent power; holding the right trigger enables full power.
 
 

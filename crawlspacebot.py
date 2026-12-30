@@ -29,6 +29,7 @@ from gpiozero import DigitalOutputDevice, PWMOutputDevice, Servo
 
 
 CONTROL_PORT = 7141
+TELEMETRY_PORT = 7142
 VIDEO_PORT = 7140
 Done = False
 
@@ -303,11 +304,103 @@ def video_stream_monitoring_thread():
 		time.sleep(3) # only check every 3 seconds (also prevents restarting too often)
 
 
+def read_cpu_usage():
+	try:
+		fields = open('/proc/stat').readline().split()
+		values = [int(value) for value in fields[1:]]
+		idle = values[3] + (values[4] if len(values) > 4 else 0)
+		total = sum(values)
+		return total, idle
+	except (OSError, ValueError, IndexError):
+		return None, None
+
+
+previous_cpu = read_cpu_usage()
+
+
+def get_network_stats():
+	rx_bytes = tx_bytes = 0
+	try:
+		for line in open('/proc/net/dev'):
+			if ':' not in line:
+				continue
+			interface, values = line.split(':', 1)
+			interface = interface.strip()
+			fields = values.split()
+			if interface.startswith('wl') or interface.startswith('en'):
+				rx_bytes += int(fields[0])
+				tx_bytes += int(fields[8])
+	except (OSError, ValueError, IndexError):
+		pass
+	return rx_bytes, tx_bytes
+
+
+previous_network = get_network_stats()
+
+
+def get_wifi_rssi():
+	try:
+		for line in open('/proc/net/wireless'):
+			fields = line.split()
+			if len(fields) >= 4 and '.' in fields[0]:
+				return int(float(fields[3].rstrip('.')))
+	except (OSError, ValueError):
+		pass
+	return None
+
+
+def telemetry_thread():
+	global Done
+	publisher = context.socket(zmq.PUB)
+	publisher.setsockopt(zmq.LINGER, 0)
+	publisher.bind("tcp://*:%d" % TELEMETRY_PORT)
+	global previous_cpu, previous_network
+	while not Done:
+		current_cpu = read_cpu_usage()
+		current_network = get_network_stats()
+		cpu_percent = None
+		if previous_cpu[0] is not None and current_cpu[0] is not None:
+			total_delta = current_cpu[0] - previous_cpu[0]
+			idle_delta = current_cpu[1] - previous_cpu[1]
+			if total_delta:
+				cpu_percent = round(100.0 * (1.0 - idle_delta / total_delta), 1)
+		previous_cpu = current_cpu
+
+		rx_delta = current_network[0] - previous_network[0]
+		tx_delta = current_network[1] - previous_network[1]
+		previous_network = current_network
+		available_mb = None
+		try:
+			meminfo = dict(
+				(line.split()[0].rstrip(':'), int(line.split()[1]))
+				for line in open('/proc/meminfo')
+				if len(line.split()) >= 2
+			)
+			available_mb = round(meminfo.get('MemAvailable', meminfo.get('MemFree', 0)) / 1024.0, 1)
+		except (OSError, ValueError):
+			pass
+
+		payload = {
+			'timestamp': time.time(),
+			'cpu_percent': cpu_percent,
+			'available_ram_mb': available_mb,
+			'rx_bytes_per_2s': rx_delta,
+			'tx_bytes_per_2s': tx_delta,
+			'wifi_rssi_dbm': get_wifi_rssi(),
+			'video_running': bool(video_stream_proc and video_stream_proc.poll() is None),
+			'target_fps': int(video_modes[video_mode_idx % len(video_modes)].split('framerate ')[1].split()[0]) if 'framerate ' in video_modes[video_mode_idx % len(video_modes)] else None,
+		}
+		publisher.send_json(payload)
+		time.sleep(2)
+	publisher.close()
+
+
 # Several threads run asynchronously to handle various things
 all_threads = []
 all_threads.append( {'name':'safety'   , 'target':motor_safety_thread           , 'proc':None})
 all_threads.append( {'name':'display'  , 'target':onboard_display_update_thread , 'proc':None})
 all_threads.append( {'name':'videomon' , 'target':video_stream_monitoring_thread, 'proc':None})
+all_threads.append( {'name':'telemetry', 'target':telemetry_thread               , 'proc':None})
 
 #------------------------------
 # StartAllThreads
@@ -361,6 +454,9 @@ while not Done:
 	last_received_command_time = datetime.now()
 	if command.startswith('Hello'):
 		mess = "Hola'!"
+
+	elif command.startswith('ping'):
+		mess = "pong"
 
 	elif command.startswith('quit'):
 		Done = True
