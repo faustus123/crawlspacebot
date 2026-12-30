@@ -109,7 +109,8 @@ message = SendCommand('start_video_stream')
 print(message)
 
 # Open video window to receive stream
-cmd = ('ffplay tcp://{}:{} '
+time.sleep(2.0)
+cmd = ('ffplay -loglevel info -i tcp://{}:{} '
 	'-fflags nobuffer -flags low_delay -framedrop').format(host, VIDEO_PORT)
 print('Launching video monitor:')
 print('   ' + cmd)
@@ -118,6 +119,23 @@ try:
 except OSError as error:
 	print('Unable to launch ffplay: {}'.format(error))
 	video_stream_proc = None
+
+def monitor_ffplay():
+	global video_stream_proc
+	while True:
+		if video_stream_proc:
+			if video_stream_proc.poll() is not None:
+				print('ffplay exited (code {}). Restarting in 2 seconds...'.format(
+					video_stream_proc.returncode))
+				time.sleep(2)
+				try:
+					video_stream_proc = subprocess.Popen(shlex.split(cmd))
+				except OSError as error:
+					print('Unable to restart ffplay: {}'.format(error))
+					video_stream_proc = None
+		time.sleep(1)
+
+threading.Thread(target=monitor_ffplay, daemon=True).start()
 
 # Setup HID (game controller)
 # Find Logitech device

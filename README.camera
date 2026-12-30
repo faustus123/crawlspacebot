@@ -5,7 +5,7 @@ Here are basic instructions for streaming the camera.
 rpicam-vid -t 0 -n --listen --mode 2592:1944 --width 1296 --height 972 --codec h264 --flush --framerate 10 -o tcp://0.0.0.0:7140
 
 # On Mac:
-ffplay tcp://192.168.1.2:7140 -fflags nobuffer -flags low_delay -framedrop
+ffplay -loglevel info -i tcp://192.168.1.2:7140 -fflags nobuffer -flags low_delay -framedrop
 
 -------------------------------------------------------------
 

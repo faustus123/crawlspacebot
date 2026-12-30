@@ -189,7 +189,13 @@ def StartVideoStream():
 	cmd = ['rpicam-vid'] + listen_args + video_mode.split() + ['-o', output]
 	print('Starting video stream with command:')
 	print('   ' + ' '.join(cmd))
-	video_stream_proc = subprocess.Popen( cmd )
+	video_stream_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+		text=True)
+	def LogVideoErrors():
+		if video_stream_proc and video_stream_proc.stderr:
+			for line in video_stream_proc.stderr:
+				print('[rpicam-vid] ' + line.rstrip())
+	threading.Thread(target=LogVideoErrors, daemon=True).start()
 
 
 #------------------------------
