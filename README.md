@@ -97,8 +97,9 @@ rpicam-vid -t 0 -n --listen --flush=1 --width 640 --height 480 \
 
 On Mac:
 ~~~
-ffplay tcp://ROBOT_IP:7140 -probesize 32 -analyzeduration 0 \
-  -fflags nobuffer -flags low_delay -framedrop
+ffplay tcp://ROBOT_IP:7140 -probesize 32768 -analyzeduration 0 \
+  -avioflags direct -fflags nobuffer+discardcorrupt \
+  -flags low_delay -framedrop
 ~~~
 
 The robot control connection uses TCP port 7141. Video uses 7140. The

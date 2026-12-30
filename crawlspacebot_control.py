@@ -112,8 +112,9 @@ print(message)
 # n.b. For some reason, running this command with Popen returns a message about
 # not being able to connect to server and will not open the display window.
 # cmd = 'ffplay tcp://'+host+':7140 -vf "setpts=N/30" -fflags nobuffer -flags low_delay -framedrop'
-cmd = ('ffplay tcp://{}:{} -probesize 32 -analyzeduration 0 '
-	'-fflags nobuffer -flags low_delay -framedrop').format(host, VIDEO_PORT)
+cmd = ('ffplay tcp://{}:{} -probesize 32768 -analyzeduration 0 '
+	'-avioflags direct -fflags nobuffer+discardcorrupt '
+	'-flags low_delay -framedrop').format(host, VIDEO_PORT)
 print('Launching video monitor:')
 print('   ' + cmd)
 try:

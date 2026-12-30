@@ -348,7 +348,12 @@ while not Done:
 	client_id, sequence, command = socket.recv_multipart()
 	sequence = sequence.decode()
 	command = command.decode()
-	print("Received request: " + command)
+	routine_commands = (
+		command.startswith('set_tread_power') or
+		command.startswith('stop_motors')
+	)
+	if not routine_commands:
+		print("Received request: " + command)
 	last_received_command_time = datetime.now()
 	if command.startswith('Hello'):
 		mess = "Hola'!"
@@ -444,7 +449,6 @@ while not Done:
 	else:
 		mess = 'Unknown command: ' + command
 	
-	print(mess)
 	if sequence != "0":
 		socket.send_multipart([client_id, sequence.encode(), mess.encode()])
 
