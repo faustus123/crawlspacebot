@@ -155,11 +155,11 @@ video_mode_idx = 0
 #     framerate: 10fps
 #         Codec: h264
 #
-#  libcamera-vid CPU: ~15%
+#  rpicam-vid CPU: ~15%
 #    total bandwidth: ~3.5Mb
 #
 #
-# pi@raspberrypi:~ $ libcamera-vid --list-cameras
+# pi@raspberrypi:~ $ rpicam-vid --list-cameras
 # Available cameras
 # -----------------
 # 0 : ov5647 [2592x1944] (/base/soc/i2c0mux/i2c@1/ov5647@36)
@@ -175,12 +175,12 @@ def StartVideoStream():
 	video_mode = video_modes[video_mode_idx % len(video_modes)]
 #	(width,height) = video_mode.split("x")
 	
-	subprocess.run('killall -9 libcamera-vid'.split()) # make sure stream is not running from someone else and don't be nice about it!
-#	cmd = 'libcamera-vid -t 0 -n --listen --mode 1920:1080:8:U --codec h264 --flush --lores-width 0 -o tcp://0.0.0.0:7140'.split()
-#	cmd = 'libcamera-vid -t 0 -n --listen --mode 1920:1080:8:U --codec h264 --flush --lores-width 480 --framerate 12 -o tcp://0.0.0.0:7140'.split()
-#	cmd = 'libcamera-vid -t 0 -n --listen --mode 2592:1944 --width 1296 --height 972 --codec h264 --flush --framerate 10 -o tcp://0.0.0.0:7140'.split()
-#	cmd = 'libcamera-vid -t 0 -n --listen --mode 2592:1944 --width {} --height {} --codec h264 --flush --framerate 10 -o tcp://0.0.0.0:7140'.format(width, height).split()
-	cmd = 'libcamera-vid -t 0 -n --listen --flush=1 {} -o tcp://0.0.0.0:7140'.format(video_mode).split()
+	subprocess.run('killall -9 rpicam-vid'.split()) # make sure stream is not running from someone else and don't be nice about it!
+#	cmd = 'rpicam-vid -t 0 -n --listen --mode 1920:1080:8:U --codec h264 --flush --lores-width 0 -o tcp://0.0.0.0:7140'.split()
+#	cmd = 'rpicam-vid -t 0 -n --listen --mode 1920:1080:8:U --codec h264 --flush --lores-width 480 --framerate 12 -o tcp://0.0.0.0:7140'.split()
+#	cmd = 'rpicam-vid -t 0 -n --listen --mode 2592:1944 --width 1296 --height 972 --codec h264 --flush --framerate 10 -o tcp://0.0.0.0:7140'.split()
+#	cmd = 'rpicam-vid -t 0 -n --listen --mode 2592:1944 --width {} --height {} --codec h264 --flush --framerate 10 -o tcp://0.0.0.0:7140'.format(width, height).split()
+	cmd = 'rpicam-vid -t 0 -n --listen --flush=1 {} -o tcp://0.0.0.0:7140'.format(video_mode).split()
 	print('Starting video stream with command:')
 	print('   ' + ' '.join(cmd))
 	video_stream_proc = subprocess.Popen( cmd )
