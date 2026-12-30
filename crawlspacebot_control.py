@@ -125,7 +125,7 @@ def telemetry_receiver():
 	subscriber = context.socket(zmq.SUB)
 	subscriber.setsockopt(zmq.LINGER, 0)
 	subscriber.setsockopt(zmq.RCVTIMEO, 1000)
-	subscriber.connect("tcp://{}:%d" % (host, TELEMETRY_PORT))
+	subscriber.connect("tcp://{}:{}".format(host, TELEMETRY_PORT))
 	subscriber.setsockopt(zmq.SUBSCRIBE, b"")
 	while True:
 		try:
@@ -144,7 +144,7 @@ def ping_thread():
 	pinger.setsockopt(zmq.RCVHWM, 2)
 	pinger.setsockopt(zmq.SNDTIMEO, 500)
 	pinger.setsockopt(zmq.RCVTIMEO, 750)
-	pinger.connect("tcp://{}:%d" % (host, CONTROL_PORT))
+	pinger.connect("tcp://{}:{}".format(host, CONTROL_PORT))
 	sequence = 0
 	while True:
 		sequence += 1
