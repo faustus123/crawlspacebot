@@ -11,7 +11,7 @@ import subprocess
 import hid
 from datetime import datetime
 
-host = "192.168.1.227"
+host = "192.168.1.2"
 port = "71400"
 
 if len(sys.argv) > 1:
