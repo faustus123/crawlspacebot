@@ -49,7 +49,10 @@ Interface Options -> Serial -> enable serial port hardware
 ~~~bash
 sudo apt install python3-zmq
 sudo apt install python3-pigpio
+sudo apt install python3-pil
 sudo apt install git
+
+sudo systemctl enable --now pigpiod
   
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate

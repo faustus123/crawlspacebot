@@ -20,7 +20,7 @@ from PIL import ImageFont
 
 # Reduces the jitter on the servos
 os.environ["GPIOZERO_PIN_FACTORY"] = "pigpio"
-os.system("sudo pigpiod")
+# os.system("sudo pigpiod")
 
 
 import RPi.GPIO as GPIO
