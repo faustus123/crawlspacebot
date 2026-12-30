@@ -4,6 +4,7 @@
 #
 
 import os
+import signal
 import zmq
 import time
 import sys
@@ -148,6 +149,35 @@ def StartVideoStream():
 	global video_modes, video_mode_idx
 	
 	video_mode = video_modes[video_mode_idx % len(video_modes)]
+
+	try:
+		pids = subprocess.check_output(
+			['pgrep', '-x', 'rpicam-vid'],
+			stderr=subprocess.DEVNULL,
+			text=True
+		).split()
+		for pid_text in pids:
+			pid = int(pid_text)
+			try:
+				os.kill(pid, signal.SIGTERM)
+			except ProcessLookupError:
+				pass
+	except (subprocess.CalledProcessError, FileNotFoundError):
+		pids = []
+
+	if pids:
+		time.sleep(1)
+		for pid_text in pids:
+			pid = int(pid_text)
+			try:
+				os.kill(pid, 0)
+			except ProcessLookupError:
+				continue
+			try:
+				os.kill(pid, signal.SIGKILL)
+			except ProcessLookupError:
+				pass
+
 	if video_stream_proc and video_stream_proc.poll() is None:
 		video_stream_proc.terminate()
 		try:
@@ -329,7 +359,7 @@ while not Done:
 
 	elif command.startswith('start_video_stream'):
 		print(video_stream_proc)
-		if video_stream_proc :
+		if video_stream_proc and video_stream_proc.poll() is None:
 			mess = 'Video stream already started. Start request ignored'
 		else:
 			StartVideoStream()
