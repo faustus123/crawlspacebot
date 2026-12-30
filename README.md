@@ -90,16 +90,16 @@ The `crawlspacebot.py` script that is automatically run by the
 crontab above will automatically start the video stream server
 with a command similar to this:
 ~~~
-rpicam-vid -t 0 -n --listen --flush=1 --width 640 --height 480 \
+rpicam-vid -t 0 -n --flush=1 --width 640 --height 480 \
   --codec h264 --framerate 15 --bitrate 750000 --intra 15 --inline \
-  -o tcp://0.0.0.0:7140
+  -o udp://MAC_LAN_IP:7140
 ~~~
 
 On Mac:
 ~~~
-ffplay tcp://ROBOT_IP:7140 -probesize 32768 -analyzeduration 0 \
-  -avioflags direct -fflags nobuffer+discardcorrupt \
-  -flags low_delay -framedrop
+ffplay -f h264 -framerate 15 -probesize 64 \
+  -analyzeduration 0 -flags low_delay -framedrop -sync ext \
+  udp://0.0.0.0:7140?fifo_size=500000\&overrun_nonfatal=1
 ~~~
 
 The robot control connection uses TCP port 7141. Video uses 7140. The

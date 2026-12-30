@@ -109,6 +109,7 @@ disp.display()
 
 # Video is streamed by separate process
 video_stream_proc = None
+video_destination = None
 video_modes = [
 	"--width 640 --height 480 --codec h264 --framerate 15 --bitrate 750000 --intra 15 --inline",
 	"--width 960 --height 720 --codec h264 --framerate 15 --bitrate 1200000 --intra 15 --inline",
@@ -146,7 +147,7 @@ video_mode_idx = 0
 #------------------------------
 def StartVideoStream():
 	global video_stream_proc
-	global video_modes, video_mode_idx
+	global video_modes, video_mode_idx, video_destination
 	
 	video_mode = video_modes[video_mode_idx % len(video_modes)]
 
@@ -186,9 +187,14 @@ def StartVideoStream():
 			video_stream_proc.kill()
 			video_stream_proc.wait()
 
-	cmd = 'rpicam-vid -t 0 -n --listen --flush=1 {} -o tcp://0.0.0.0:{}'.format(
-		video_mode, VIDEO_PORT
-	).split()
+	if video_destination:
+		output = 'udp://{}:{}'.format(video_destination, VIDEO_PORT)
+		listen_args = ['-t', '0', '-n', '--flush=1']
+	else:
+		output = 'tcp://0.0.0.0:{}'.format(VIDEO_PORT)
+		listen_args = ['-t', '0', '-n', '--listen', '--flush=1']
+
+	cmd = ['rpicam-vid'] + listen_args + video_mode.split() + ['-o', output]
 	print('Starting video stream with command:')
 	print('   ' + ' '.join(cmd))
 	video_stream_proc = subprocess.Popen( cmd )
@@ -386,6 +392,11 @@ while not Done:
 		print('Restarting video stream in mode: '+video_mode)
 		StartVideoStream()
 		mess = 'Video mode changed to: ' + video_mode
+
+	elif command.startswith('set_video_destination'):
+		video_destination = command.split()[1]
+		StartVideoStream()
+		mess = 'Video destination set to ' + video_destination
 
 	elif command.startswith('set_camera_angles'):
 		[angleH, angleV] = command.split()[1:]

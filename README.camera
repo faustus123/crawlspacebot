@@ -2,10 +2,10 @@
 Here are basic instructions for streaming the camera.
 
 # On raspberry Pi:
-rpicam-vid -t 0 -n --listen --flush=1 --width 640 --height 480 --codec h264 --framerate 15 --bitrate 750000 --intra 15 --inline -o tcp://0.0.0.0:7140
+rpicam-vid -t 0 -n --flush=1 --width 640 --height 480 --codec h264 --framerate 15 --bitrate 750000 --intra 15 --inline -o udp://MAC_LAN_IP:7140
 
 # On Mac:
-ffplay tcp://192.168.1.2:7140 -probesize 32768 -analyzeduration 0 -avioflags direct -fflags nobuffer+discardcorrupt -flags low_delay -framedrop
+ffplay -f h264 -framerate 15 -probesize 64 -analyzeduration 0 -flags low_delay -framedrop -sync ext udp://0.0.0.0:7140?fifo_size=500000\&overrun_nonfatal=1
 
 -------------------------------------------------------------
 

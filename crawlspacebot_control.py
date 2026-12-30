@@ -7,6 +7,7 @@ import zmq
 import time
 import sys
 import shlex
+import socket as socketlib
 import subprocess
 import hid
 from datetime import datetime
@@ -105,16 +106,24 @@ message = SendCommand('set_emergency_pusher_angle %f' % (emergency_pusher_angle)
 message = SendCommand('set_tread_power %f %f' % (treadL, treadR))
 
 # Start video stream on robot
+udp_probe = socketlib.socket(socketlib.AF_INET, socketlib.SOCK_DGRAM)
+try:
+	udp_probe.connect((host, CONTROL_PORT))
+	mac_lan_ip = udp_probe.getsockname()[0]
+finally:
+	udp_probe.close()
+
+message = SendCommand('set_video_destination %s' % mac_lan_ip)
+print(message)
 message = SendCommand('start_video_stream')
 print(message)
 
 # Open video window to receive stream
-# n.b. For some reason, running this command with Popen returns a message about
-# not being able to connect to server and will not open the display window.
-# cmd = 'ffplay tcp://'+host+':7140 -vf "setpts=N/30" -fflags nobuffer -flags low_delay -framedrop'
-cmd = ('ffplay tcp://{}:{} -probesize 32768 -analyzeduration 0 '
-	'-avioflags direct -fflags nobuffer+discardcorrupt '
-	'-flags low_delay -framedrop').format(host, VIDEO_PORT)
+cmd = ('ffplay -f h264 -framerate 15 '
+	'-probesize 64 -analyzeduration 0 '
+	'-flags low_delay -framedrop '
+	'-sync ext '
+	'udp://0.0.0.0:{}?fifo_size=500000&overrun_nonfatal=1').format(VIDEO_PORT)
 print('Launching video monitor:')
 print('   ' + cmd)
 try:
