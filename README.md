@@ -78,10 +78,10 @@ This should setup a crontab with the following line:
 
 On the mac, make sure the ffmpeg and zmq packages are installed
 ~~~bash
-brew install ffmpeg python-tk
+brew install ffmpeg hidapi
 python3 -m venv venv
-source venv/bin/activate.csh
-pip3 install zmq ffpyplayer
+source venv/bin/activate
+pip3 install pyzmq hid
 ~~~
 
 
@@ -90,14 +90,21 @@ The `crawlspacebot.py` script that is automatically run by the
 crontab above will automatically start the video stream server
 with a command similar to this:
 ~~~
-rpicam-vid -t 0 -n --listen --mode 1920:1080:8:U --codec h264 --flush --lores-width 0 -o tcp://0.0.0.0:8888
+rpicam-vid -t 0 -n --listen --flush=1 --width 640 --height 480 \
+  --codec h264 --framerate 15 --bitrate 750000 --intra 15 --inline \
+  -o tcp://0.0.0.0:7140
 ~~~
 
 On Mac:
 ~~~
-ffplay tcp://192.168.1.250:8888 -vf "setpts=N/30" -fflags nobuffer -flags low_delay -framedrop
+ffplay tcp://ROBOT_IP:7140 -probesize 32 -analyzeduration 0 \
+  -fflags nobuffer -flags low_delay -framedrop
 ~~~
 
+The robot control connection uses TCP port 7141. Video uses 7140. The
+default video profile is intentionally conservative; press Start on the
+controller to advance through the higher-resolution profiles if the link
+remains stable.
 
 
 

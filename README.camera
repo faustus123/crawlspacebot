@@ -2,10 +2,10 @@
 Here are basic instructions for streaming the camera.
 
 # On raspberry Pi:
-rpicam-vid -t 0 -n --listen --mode 2592:1944 --width 1296 --height 972 --codec h264 --flush --framerate 10 -o tcp://0.0.0.0:7140
+rpicam-vid -t 0 -n --listen --flush=1 --width 640 --height 480 --codec h264 --framerate 15 --bitrate 750000 --intra 15 --inline -o tcp://0.0.0.0:7140
 
 # On Mac:
-ffplay tcp://192.168.1.240:7140 -fflags nobuffer -flags low_delay -framedrop
+ffplay tcp://192.168.1.2:7140 -probesize 32 -analyzeduration 0 -fflags nobuffer -flags low_delay -framedrop
 
 -------------------------------------------------------------
 
@@ -23,14 +23,10 @@ This is copied from comments in crawlspacebot.py:
 # difference. (This was at 6 famres/sec). The h264 codec also took up
 # < 10% of CPU while mjpeg took up >100%.
 #
-# The current default setting uses:
-#  Capture size: 2592x1944
-#     Send size: 1296x972
-#     framerate: 10fps
-#         Codec: h264
+# The default setting uses 640x480 H.264 at 15 fps and 750 kbps.
+# Higher profiles are available from the controller.
 #
-#  rpicam-vid CPU: ~15%
-#    total bandwidth: ~3.5Mb
+#  The configured bitrate is 750 kbps for the default profile.
 #
 #
 # pi@raspberrypi:~ $ rpicam-vid --list-cameras

@@ -6,13 +6,12 @@
 import zmq
 import time
 import sys
-import os
-import subprocess
 import hid
 from datetime import datetime
 
 host = "192.168.1.2"
-port = "71400"
+CONTROL_PORT = 7141
+VIDEO_PORT = 7140
 
 if len(sys.argv) > 1:
 	host = sys.argv[1]
@@ -61,39 +60,57 @@ def LogitechReportToState( report ):
 
 # Connect to robot
 context = zmq.Context()
-socket = context.socket(zmq.REQ)
-bind_addr = "tcp://{}:{}".format(host, port)
+socket = context.socket(zmq.DEALER)
+socket.setsockopt(zmq.LINGER, 0)
+socket.setsockopt(zmq.SNDTIMEO, 500)
+socket.setsockopt(zmq.RCVTIMEO, 750)
+socket.setsockopt(zmq.SNDHWM, 10)
+bind_addr = "tcp://{}:{}".format(host, CONTROL_PORT)
 print( 'Binding to: ' + bind_addr)
 socket.connect(bind_addr)
+command_sequence = 0
+
+
+def SendCommand(command, wait_for_reply=True):
+	global command_sequence
+	command_sequence += 1
+	sequence = str(command_sequence)
+	try:
+		socket.send_multipart([sequence.encode(), command.encode()])
+		if not wait_for_reply:
+			return None
+		while True:
+			reply_sequence, reply = socket.recv_multipart()
+			if reply_sequence.decode() == sequence:
+				return reply.decode()
+	except zmq.Again:
+		print('Command timed out: ' + command)
+		return None
 
 # Send initial handshake message
 print('Sending handshake command "Hello"')
-socket.send_string('Hello')
-message = socket.recv_string()
-print('Recieved: "' + message + '"')
+message = SendCommand('Hello')
+print('Received: {}'.format(message))
 
 # Initialize camera angles
-socket.send_string('set_camera_angles %f %f' % (camera_angleH, camera_angleV))
-message = socket.recv_string()
+message = SendCommand('set_camera_angles %f %f' % (camera_angleH, camera_angleV), False)
 
 # Initialize emergency pusher
-socket.send_string('set_emergency_pusher %f' % (emergency_pusher_angle))
-message = socket.recv_string()
+message = SendCommand('set_emergency_pusher_angle %f' % (emergency_pusher_angle), False)
 
 # Initialize treads to stopped
-socket.send_string('set_tread_power %f %f' % (treadL, treadR))
-message = socket.recv_string()
+message = SendCommand('set_tread_power %f %f' % (treadL, treadR))
 
 # Start video stream on robot
-socket.send_string('start_video_stream')
-message = socket.recv_string()
+message = SendCommand('start_video_stream')
 print(message)
 
 # Open video window to receive stream
 # n.b. For some reason, running this command with Popen returns a message about
 # not being able to connect to server and will not open the display window.
 # cmd = 'ffplay tcp://'+host+':7140 -vf "setpts=N/30" -fflags nobuffer -flags low_delay -framedrop'
-cmd = 'ffplay tcp://'+host+':7140 -fflags nobuffer -flags low_delay -framedrop'
+cmd = ('ffplay tcp://{}:{} -probesize 32 -analyzeduration 0 '
+	'-fflags nobuffer -flags low_delay -framedrop').format(host, VIDEO_PORT)
 print('Please launch video monitor with:')
 print('   ' + ' '.join(cmd.split()))
 video_stream_proc = None
@@ -103,7 +120,7 @@ video_stream_proc = None
 # Find Logitech device
 vendor_id = 0x0
 product_id = 0x0
-gampad = None
+gamepad = None
 state = None
 for d in hid.enumerate():
 	if d['product_string'] == 'Logitech Dual Action':
@@ -120,6 +137,7 @@ if not gamepad:
 else:
 	last_R3 = False
 	last_L3 = False
+	last_start = False
 	while True:
 		report = gamepad.read(512)
 		if report:
@@ -150,8 +168,7 @@ else:
 			last_L3 = state['L3']
 			if (last_camera_angleV!=camera_angleV) or (last_camera_angleH!=camera_angleH):
 				# Send command to robot iff camera angles have changed
-				socket.send_string('set_camera_angles %f %f' % (camera_angleH, camera_angleV))
-				message = socket.recv_string()
+				message = SendCommand('set_camera_angles %f %f' % (camera_angleH, camera_angleV))
 
 			# Emergency pusher angle
 			last_emergency_pusher_angle = emergency_pusher_angle
@@ -159,46 +176,33 @@ else:
 			if state['button_A']: emergency_pusher_angle -= 0.03
 			emergency_pusher_angle = max(emergency_pusher_parked, min( emergency_pusher_angle, emergency_pusher_full))
 			if last_emergency_pusher_angle != emergency_pusher_angle :
-				socket.send_string('set_emergency_pusher_angle %f' % (emergency_pusher_angle))
-				message = socket.recv_string()
+				message = SendCommand('set_emergency_pusher_angle %f' % (emergency_pusher_angle))
 				time.sleep(0.020)
 				if emergency_pusher_angle == emergency_pusher_parked:
-					socket.send_string('stop_emergency_pusher_servo')
-					message = socket.recv_string()
+					message = SendCommand('stop_emergency_pusher_servo', False)
 
 			# Laser
 			if state['button_B'] != laserOn :
 				laserOn = state['button_B']
 				if laserOn:
-					socket.send_string('set_laser_on')
+					message = SendCommand('set_laser_on', False)
 				else:
-					socket.send_string('set_laser_off')
-				message = socket.recv_string()
+					message = SendCommand('set_laser_off', False)
 			
 			# Headlight
 			if (last_R3 != state['R3']) and (last_R3 == False):
 				headlightOn = not headlightOn
 				if headlightOn:
-					socket.send_string('set_headlight_on')
+					message = SendCommand('set_headlight_on', False)
 				else:
-					socket.send_string('set_headlight_off')
-				message = socket.recv_string()
+					message = SendCommand('set_headlight_off', False)
 			last_R3 = state['R3']
-#			if state['R3'] and not headlightOn:
-#				socket.send_string('set_headlight_on')
-#				headlightOn = True
-#				message = socket.recv_string()
-#			if state['L3'] and headlightOn:
-#				socket.send_string('set_headlight_off')
-#				headlightOn = False
-#				message = socket.recv_string()
 			last_headlightPower = headlightPower
 			if state['bumper_right']: headlightPower += 0.01
 			if state['bumper_left' ]: headlightPower -= 0.01
 			headlightPower = max(0.0, min( headlightPower, 1.0))
 			if headlightPower != last_headlightPower:
-				socket.send_string('set_headlight_power %f' % headlightPower)
-				message = socket.recv_string()
+				message = SendCommand('set_headlight_power %f' % headlightPower, False)
 			
 			# Tank treads
 			last_treadL = treadL
@@ -224,61 +228,32 @@ else:
 			
 			# If tread power has changed since last time, send new values.
 			time_since_last_move = (datetime.now() - last_move_command_send_time).total_seconds()
-			print('time_since_last_move={}'.format(time_since_last_move))
-			if (last_treadL!=treadL) or (last_treadR!=treadR) or (time_since_last_move>=1.0):
+			tread_changed = (last_treadL != treadL) or (last_treadR != treadR)
+			if (tread_changed and time_since_last_move >= 0.05) or (time_since_last_move >= 1.0):
 				# If tread power for both is zero, tell PWM to stop
 				# Otherwise send new motor values
 				last_move_command_send_time = datetime.now()
 				if (treadL==0.0) and (treadR==0.0):
-					socket.send_string('stop_motors')
-					message = socket.recv_string()
+					message = SendCommand('stop_motors', False)
 				else:
-					socket.send_string('set_tread_power %f %f' % (treadL, treadR))
-					message = socket.recv_string()
+					message = SendCommand('set_tread_power %f %f' % (treadL, treadR), False)
 
 			# Stop all motors (stops sending PWM, motors will start as soon as new values sent)
 			if state['button_X']:
-				socket.send_string('stop_camera_servos')
-				message = socket.recv_string()
-				socket.send_string('stop_motors')
-				message = socket.recv_string()
+				message = SendCommand('stop_camera_servos', False)
+				message = SendCommand('stop_motors', False)
 
-			# Tell tread threads and video to restart (in case one becomes non-responsive)
-			if state['start']:
-				socket.send_string('reset_tread_threads')
-				message = socket.recv_string()
+			# Cycle video quality once per button press.
+			if state['start'] and not last_start:
+				message = SendCommand('reset_tread_threads', False)
 				print(message)
-#				socket.send_string('stop_video_stream')
-#				message = socket.recv_string()
-#				print(message)
-				socket.send_string('change_video_mode')
-				message = socket.recv_string()
+				message = SendCommand('change_video_mode')
 				print(message)
-#				time.sleep(1.5)
-#				socket.send_string('start_video_stream')
-#				message = socket.recv_string()
+			last_start = state['start']
 				
 
 			if message : print(message)
 			message = None
-
-#for i in range(-100,101, 1):
-#	angleH = i/100.0
-#	socket.send_string('set_camera_angles ' + str(angleH) + ' 0.0')
-#	message = socket.recv_string()
-#	time.sleep(0.1)
-#socket.send_string('set_camera_angles 0.0 0.0')
-#message = socket.recv_string()
-#
-#for i in range(-100,101, 1):
-#	angleV = i/100.0
-#	socket.send_string('set_camera_angles 0.0 ' + str(angleV))
-#	message = socket.recv_string()
-#	time.sleep(0.05)
-#socket.send_string('set_camera_angles 0.0 0.0')
-#message = socket.recv_string()
-
-
 
 # Close video monitor
 if video_stream_proc:

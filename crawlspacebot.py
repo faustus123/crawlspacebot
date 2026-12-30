@@ -24,10 +24,11 @@ os.environ["GPIOZERO_PIN_FACTORY"] = "pigpio"
 
 
 import RPi.GPIO as GPIO
-from gpiozero import Servo
+from gpiozero import DigitalOutputDevice, PWMOutputDevice, Servo
 
 
-port = "71400"  # For zmq commands
+CONTROL_PORT = 7141
+VIDEO_PORT = 7140
 Done = False
 
 # Camera angle servo control
@@ -65,9 +66,6 @@ pin_ENB = 16 # orange  <--|
 # Time of last command received (used for deadman-switch)
 last_received_command_time = datetime.now()
 
-freq = 2000  # cycle frequency
-period = 1.0/freq
-
 power_left  = 0.0
 power_right = 0.0
 motors_stopped = True
@@ -76,25 +74,16 @@ headlight_on = False
 raspi_status = []
 
 GPIO.setmode( GPIO.BCM )
-GPIO.setup( pin_ENA, GPIO.OUT )
-GPIO.setup( pin_IN1, GPIO.OUT )
-GPIO.setup( pin_IN2, GPIO.OUT )
-GPIO.setup( pin_IN3, GPIO.OUT )
-GPIO.setup( pin_IN4, GPIO.OUT )
-GPIO.setup( pin_ENB, GPIO.OUT )
-
-GPIO.output(pin_ENA, False)
-GPIO.output(pin_IN1, False)
-GPIO.output(pin_IN2, False)
-GPIO.output(pin_IN3, False)
-GPIO.output(pin_IN4, False)
-GPIO.output(pin_ENB, False)
+left_enable = PWMOutputDevice(pin_ENA, frequency=2000)
+right_enable = PWMOutputDevice(pin_ENB, frequency=2000)
+left_in1 = DigitalOutputDevice(pin_IN1)
+left_in2 = DigitalOutputDevice(pin_IN2)
+right_in3 = DigitalOutputDevice(pin_IN3)
+right_in4 = DigitalOutputDevice(pin_IN4)
+headlight = PWMOutputDevice(pinHeadlight, frequency=2000)
 
 GPIO.setup( pinLaser, GPIO.OUT )
 GPIO.output(pinLaser, True)  # high is off
-
-GPIO.setup( pinHeadlight, GPIO.OUT )
-GPIO.output(pinHeadlight, False)  # start with headlight off
 
 # Initialize onboard display
 RST = None     # on the PiOLED this pin isnt used
@@ -119,19 +108,11 @@ disp.display()
 
 # Video is streamed by separate process
 video_stream_proc = None
-video_modes = ["324x243", "648x486", "1296x972"]
 video_modes = [
-	"--mode 640:480   --codec mjpeg --framerate 10",
-	"--mode 1296:972  --codec mjpeg --framerate 10",
-	"--mode 1920:1080 --codec mjpeg --framerate 10",
-	"--mode 2592:1944 --codec mjpeg --framerate 10"
+	"--width 640 --height 480 --codec h264 --framerate 15 --bitrate 750000 --intra 15 --inline",
+	"--width 960 --height 720 --codec h264 --framerate 15 --bitrate 1200000 --intra 15 --inline",
+	"--width 1296 --height 972 --codec h264 --framerate 10 --bitrate 2000000 --intra 10 --inline",
 	]
-#video_modes = [
-#	"--mode 640:480   --codec mjpeg --framerate 10 --hflip --vflip",
-#	"--mode 1296:972  --codec mjpeg --framerate 10 --hflip --vflip",
-#	"--mode 1920:1080 --codec mjpeg --framerate 10 --hflip --vflip",
-#	"--mode 2592:1944 --codec mjpeg --framerate 10 --hflip --vflip"
-#	]
 video_mode_idx = 0
 
 #------------------------------
@@ -149,14 +130,8 @@ video_mode_idx = 0
 # difference. (This was at 6 famres/sec). The h264 codec also took up
 # < 10% of CPU while mjpeg took up >100%.
 #
-# The current default setting uses:
-#  Capture size: 2592x1944
-#     Send size: 1296x972
-#     framerate: 10fps
-#         Codec: h264
-#
-#  rpicam-vid CPU: ~15%
-#    total bandwidth: ~3.5Mb
+# The default profile is 640x480 H.264 at 15 fps and 750 kbps. Higher
+# profiles are retained for cases where the radio link is strong enough.
 #
 #
 # pi@raspberrypi:~ $ rpicam-vid --list-cameras
@@ -173,122 +148,66 @@ def StartVideoStream():
 	global video_modes, video_mode_idx
 	
 	video_mode = video_modes[video_mode_idx % len(video_modes)]
-#	(width,height) = video_mode.split("x")
-	
-	subprocess.run('killall -9 rpicam-vid'.split()) # make sure stream is not running from someone else and don't be nice about it!
-#	cmd = 'rpicam-vid -t 0 -n --listen --mode 1920:1080:8:U --codec h264 --flush --lores-width 0 -o tcp://0.0.0.0:7140'.split()
-#	cmd = 'rpicam-vid -t 0 -n --listen --mode 1920:1080:8:U --codec h264 --flush --lores-width 480 --framerate 12 -o tcp://0.0.0.0:7140'.split()
-#	cmd = 'rpicam-vid -t 0 -n --listen --mode 2592:1944 --width 1296 --height 972 --codec h264 --flush --framerate 10 -o tcp://0.0.0.0:7140'.split()
-#	cmd = 'rpicam-vid -t 0 -n --listen --mode 2592:1944 --width {} --height {} --codec h264 --flush --framerate 10 -o tcp://0.0.0.0:7140'.format(width, height).split()
-	cmd = 'rpicam-vid -t 0 -n --listen --flush=1 {} -o tcp://0.0.0.0:7140'.format(video_mode).split()
+	if video_stream_proc and video_stream_proc.poll() is None:
+		video_stream_proc.terminate()
+		try:
+			video_stream_proc.wait(timeout=2)
+		except subprocess.TimeoutExpired:
+			video_stream_proc.kill()
+			video_stream_proc.wait()
+
+	cmd = 'rpicam-vid -t 0 -n --listen --flush=1 {} -o tcp://0.0.0.0:{}'.format(
+		video_mode, VIDEO_PORT
+	).split()
 	print('Starting video stream with command:')
 	print('   ' + ' '.join(cmd))
 	video_stream_proc = subprocess.Popen( cmd )
 
 
 #------------------------------
-# PWM_left_update_thread
+# SetMotorPower
 #------------------------------
-def PWM_left_update_thread():
-	global motors_stopped, Done
+def SetMotorPower(powerL, powerR):
+	global power_left, power_right, motors_stopped
+	power_left = max(-1.0, min(float(powerL), 1.0))
+	power_right = max(-1.0, min(float(powerR), 1.0))
+	motors_stopped = False
+	left_in1.value = power_left < 0.0
+	left_in2.value = power_left > 0.0
+	right_in3.value = power_right > 0.0
+	right_in4.value = power_right < 0.0
+	left_enable.value = abs(power_left)
+	right_enable.value = abs(power_right)
+
+
+def StopMotors():
+	global motors_stopped
+	motors_stopped = True
+	left_enable.off()
+	right_enable.off()
+	left_in1.off()
+	left_in2.off()
+	right_in3.off()
+	right_in4.off()
+
+
+def motor_safety_thread():
+	global Done
 	while not Done:
 		time_since_last_command = (datetime.now() - last_received_command_time).total_seconds()
-		if (time_since_last_command>1.0) and (not motors_stopped):
-			print('No commands recived for at least 1 second. Stopping motors')
-			motors_stopped = True
-		
-		if motors_stopped:
-			GPIO.output(pin_IN1, False)
-			GPIO.output(pin_IN2, False)
-			GPIO.output(pin_ENA, False)
-			time.sleep( period )
-			continue
-
-		if power_left>0.0:
-			pinL_lo = pin_IN1
-			pinL_hi = pin_IN2
-		else:
-			pinL_lo = pin_IN2
-			pinL_hi = pin_IN1
-		dutyL = abs(power_left)
-		if dutyL > 1.0 : dutyL = 1.0
-
-		GPIO.output(pinL_lo, False)
-		GPIO.output(pinL_hi, True)
-		GPIO.output(pin_ENA, True)
-		time.sleep( period*dutyL );
-		GPIO.output(pin_ENA, False)
-		time.sleep( period*(1.0-dutyL) );
-
-#------------------------------
-# PWM_right_update_thread
-#------------------------------
-def PWM_right_update_thread():
-	while not Done:
-		if motors_stopped:
-			GPIO.output(pin_IN3, False)
-			GPIO.output(pin_IN4, False)
-			GPIO.output(pin_ENB, False)
-			time.sleep( period )
-			continue
-
-		if power_right>0.0:
-			pinR_lo = pin_IN4
-			pinR_hi = pin_IN3
-		else:
-			pinR_lo = pin_IN3
-			pinR_hi = pin_IN4
-		dutyR = abs(power_right)
-		if dutyR > 1.0 : dutyR = 1.0
-
-		GPIO.output(pinR_lo, False)
-		GPIO.output(pinR_hi, True)
-		GPIO.output(pin_ENB, True)
-		time.sleep( period*dutyR );
-		GPIO.output(pin_ENB, False)
-		time.sleep( period*(1.0-dutyR) );
-
-#------------------------------
-# PWM_headlight_update_thread
-#------------------------------
-def PWM_headlight_update_thread():
-	global headlight_power, Done
-	while not Done:
-		#print('{} Done={}'.format(1, Done))
-		if not headlight_on:
-			#print('{} Done={}'.format(2, Done))
-			GPIO.output(pinHeadlight, False)
-			#print('{} Done={}'.format(3, Done))
-			time.sleep( period )
-			#print('{} Done={}'.format(4, Done))
-			continue
-
-		if headlight_power > 1.0 : headlight_power = 1.0
-		if headlight_power < 0.0 : headlight_power = 0.0
-		duty = headlight_power
-
-		GPIO.output(pinHeadlight, True)
-		#print('{}'.format(5))
-		time.sleep( period*duty )
-		#print('{}'.format(6))
-		if duty < 1.0:
-			#print('{}'.format(6))
-			GPIO.output(pinHeadlight, False)
-			#print('{}'.format(7))
-			time.sleep( period*(1.0-duty) );
-			#print('{}'.format(8))
+		if (time_since_last_command > 1.0) and (not motors_stopped):
+			print('No commands received for at least 1 second. Stopping motors')
+			StopMotors()
+		time.sleep(0.05)
 
 
 #------------------------------
 # move
 #------------------------------
 def move( powerL, powerR, t ):
-	global power_left, power_right
-	power_left  = powerL
-	power_right = powerR
+	SetMotorPower(powerL, powerR)
 	time.sleep( t )
-	power_left  = 0.0
-	power_right = 0.0
+	StopMotors()
 
 #------------------------------
 # onboard_display_update_thread
@@ -332,7 +251,7 @@ def onboard_display_update_thread():
 		# Display image.
 		disp.image(image)
 		disp.display()
-		time.sleep(1.)
+		time.sleep(5.)
 
 
 #------------------------------
@@ -352,9 +271,7 @@ def video_stream_monitoring_thread():
 
 # Several threads run asynchronously to handle various things
 all_threads = []
-all_threads.append( {'name':'headlight', 'target':PWM_headlight_update_thread   , 'proc':None})
-all_threads.append( {'name':'left'     , 'target':PWM_left_update_thread        , 'proc':None})
-all_threads.append( {'name':'right'    , 'target':PWM_right_update_thread       , 'proc':None})
+all_threads.append( {'name':'safety'   , 'target':motor_safety_thread           , 'proc':None})
 all_threads.append( {'name':'display'  , 'target':onboard_display_update_thread , 'proc':None})
 all_threads.append( {'name':'videomon' , 'target':video_stream_monitoring_thread, 'proc':None})
 
@@ -362,13 +279,12 @@ all_threads.append( {'name':'videomon' , 'target':video_stream_monitoring_thread
 # StartAllThreads
 #------------------------------
 def StartAllThreads():
-	global last_tread_thread_start_time, Done
+	global Done
 	Done = False
 	for t in all_threads:
 		t['proc'] = threading.Thread( target=t['target'] )
 		print('Starting thread for '+t['name'])
 		t['proc'].start()
-	last_tread_thread_start_time = time.time()
 
 #------------------------------
 # StopAllThreads
@@ -386,10 +302,11 @@ def StopAllThreads():
 #=============================================================================
 
 context = zmq.Context()
-socket = context.socket(zmq.REP)
-socket.bind("tcp://*:%s" % port)
+socket = context.socket(zmq.ROUTER)
+socket.setsockopt(zmq.SNDHWM, 10)
+socket.bind("tcp://*:%d" % CONTROL_PORT)
 
-print("Listening on port " + port + " ...")
+print("Listening on port %d ..." % CONTROL_PORT)
 
 StartVideoStream()
 StartAllThreads()
@@ -398,7 +315,9 @@ StartAllThreads()
 # Server loop
 while not Done:
 	#  Wait for next request from client
-	command = socket.recv_string()
+	client_id, sequence, command = socket.recv_multipart()
+	sequence = sequence.decode()
+	command = command.decode()
 	print("Received request: " + command)
 	last_received_command_time = datetime.now()
 	if command.startswith('Hello'):
@@ -431,6 +350,7 @@ while not Done:
 		video_mode = video_modes[video_mode_idx % len(video_modes)]
 		print('Restarting video stream in mode: '+video_mode)
 		StartVideoStream()
+		mess = 'Video mode changed to: ' + video_mode
 
 	elif command.startswith('set_camera_angles'):
 		[angleH, angleV] = command.split()[1:]
@@ -455,12 +375,10 @@ while not Done:
 	elif command.startswith('set_tread_power'):
 		[powerL, powerR] = command.split()[1:]
 		mess = 'Setting tread power to ' + powerL + ', ' + powerR
-		power_left  = float(powerL)
-		power_right = float(powerR)
-		motors_stopped = False
+		SetMotorPower(powerL, powerR)
 
 	elif command.startswith('stop_motors'):
-		motors_stopped = True
+		StopMotors()
 		mess = 'Stopping motors'
 
 	elif command.startswith('set_laser_on'):
@@ -473,36 +391,47 @@ while not Done:
 
 	elif command.startswith('set_headlight_on'):
 		headlight_on = True
+		headlight.value = headlight_power
 		mess = "Headlight on"
 
 	elif command.startswith('set_headlight_off'):
 		headlight_on = False
+		headlight.off()
 		mess = "Headlight off"
 
 	elif command.startswith('set_headlight_power'):
-		headlight_power = float(command.split()[1])
+		headlight_power = max(0.0, min(float(command.split()[1]), 1.0))
+		if headlight_on:
+			headlight.value = headlight_power
 		mess = "Headlight power set to %f" % headlight_power
 
 	elif command.startswith('get_raspi_status'):
 		mess = '\n'.join(raspi_status)
 
 	elif command.startswith('reset_tread_threads'):
-		now = time.time()
-		if now - last_tread_thread_start_time < 3.0:
-			mess = 'Tread threads restarted too recently. Ignoring'
-		else:
-			# tell threads to stop by setting Done to True, then join them,
-			# then set Done back to False and restart them.
-			StopAllThreads();
-			StartAllThreads();
-			mess = "Threads restarted"
+		mess = 'Hardware PWM is active; thread reset is not required'
 
 	else:
 		mess = 'Unknown command: ' + command
 	
 	print(mess)
-	socket.send_string(mess)
+	socket.send_multipart([client_id, sequence.encode(), mess.encode()])
 
 # Cleanup
-StopAllThreads();
+StopMotors()
+StopAllThreads()
+if video_stream_proc and video_stream_proc.poll() is None:
+	video_stream_proc.terminate()
+	try:
+		video_stream_proc.wait(timeout=2)
+	except subprocess.TimeoutExpired:
+		video_stream_proc.kill()
+		video_stream_proc.wait()
+left_enable.close()
+right_enable.close()
+left_in1.close()
+left_in2.close()
+right_in3.close()
+right_in4.close()
+headlight.close()
 GPIO.cleanup()
