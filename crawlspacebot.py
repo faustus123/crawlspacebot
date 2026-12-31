@@ -14,11 +14,15 @@ import subprocess
 import threading
 from datetime import datetime
 
-import Adafruit_GPIO.SPI as SPI
-import Adafruit_SSD1306
 from PIL import Image
 from PIL import ImageDraw
 from PIL import ImageFont
+try:
+	from luma.core.interface.serial import i2c
+	from luma.oled.device import ssd1306
+except ImportError:
+	i2c = None
+	ssd1306 = None
 
 
 # Use gpiozero's lgpio backend. pigpio/pigpiod does not support the Pi 5 RP1 GPIO.
@@ -105,25 +109,24 @@ headlight = PWMOutputDevice(pinHeadlight, frequency=2000)
 laser = DigitalOutputDevice(pinLaser, active_high=False, initial_value=False)
 
 # Initialize onboard display
-RST = None     # on the PiOLED this pin isnt used
-DC = 23
-SPI_PORT = 0
-SPI_DEVICE = 0
-disp = Adafruit_SSD1306.SSD1306_128_32(rst=RST) # 128x32 display with hardware I2C:
-disp.begin()
-disp.clear()
-disp.display()
 padding=-2
 top = padding
-width = disp.width
-height = disp.height
-image = Image.new('1', (width, height)) # Create blank image for drawing. '1' for 1-bit color.
+disp = None
+width = 128
+height = 32
+try:
+	if i2c is not None and ssd1306 is not None:
+		serial = i2c(port=1, address=0x3C)
+		disp = ssd1306(serial)
+except (OSError, RuntimeError) as error:
+	print('Onboard display unavailable: {}'.format(error))
+image = Image.new('1', (width, height))
 draw = ImageDraw.Draw(image) # Get drawing object to draw on image.
 draw.rectangle((0,0,width,height), outline=0, fill=0) # Clear screen
 font = ImageFont.load_default() # Load default font.
 draw.text((10, top+8),  '... starting up ....', font=font, fill=255)
-disp.image(image)
-disp.display()
+if disp is not None:
+	disp.display(image)
 
 # Video is streamed by separate process
 video_stream_proc = None
@@ -301,8 +304,8 @@ def onboard_display_update_thread():
 			y += 8
 
 		# Display image.
-		disp.image(image)
-		disp.display()
+		if disp is not None:
+			disp.display(image)
 		time.sleep(5.)
 
 

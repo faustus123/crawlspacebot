@@ -50,11 +50,11 @@ Interface Options -> Serial -> enable serial port hardware
 sudo apt install python3-zmq
 sudo apt install python3-gpiozero python3-lgpio
 sudo apt install python3-pil
+sudo apt install python3-luma.oled
 sudo apt install git
   
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
-python -m pip install Adafruit_GPIO Adafruit_SSD1306
 ~~~
 
 On Raspberry Pi 5, do not install or start `pigpiod`. The pigpio daemon does
