@@ -371,25 +371,38 @@ last_known_gateway = None
 
 def get_wifi_interface():
 	try:
+		for interface in os.listdir('/sys/class/net'):
+			if interface.startswith('wl'):
+				return interface
 		for line in open('/proc/net/wireless'):
 			fields = line.split()
 			if len(fields) >= 4:
 				return fields[0].rstrip(':')
 	except OSError:
 		pass
-	for interface in os.listdir('/sys/class/net'):
-		if interface.startswith('wl'):
-			return interface
 	return 'wlan0'
 
 
 def get_wifi_rssi():
+	interface = get_wifi_interface()
 	try:
 		for line in open('/proc/net/wireless'):
 			fields = line.split()
-			if len(fields) >= 4 and '.' in fields[0]:
-				return int(float(fields[3].rstrip('.')))
+			if len(fields) >= 4 and fields[0].rstrip(':') == interface:
+				return int(float(fields[2].rstrip('.')))
 	except (OSError, ValueError):
+		pass
+	try:
+		output = subprocess.check_output(
+			['iw', 'dev', interface, 'link'],
+			stderr=subprocess.DEVNULL,
+			text=True,
+			timeout=2
+		)
+		for line in output.splitlines():
+			if 'signal:' in line:
+				return int(line.split()[1])
+	except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError, ValueError, IndexError):
 		pass
 	return None
 
@@ -435,6 +448,33 @@ def get_wifi_status():
 	status = {'interface': interface, 'ssid': None, 'bssid': None, 'wpa_state': None, 'ip_address': None}
 	try:
 		output = subprocess.check_output(
+			['ip', '-j', 'addr', 'show', 'dev', interface],
+			stderr=subprocess.DEVNULL,
+			text=True,
+			timeout=2
+		)
+		addresses = json.loads(output)
+		for address in addresses:
+			for entry in address.get('addr_info', []):
+				if entry.get('family') == 'inet':
+					status['ip_address'] = entry.get('local')
+					break
+	except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError, ValueError, json.JSONDecodeError):
+		pass
+	if status['ip_address'] is None:
+		try:
+			addresses = subprocess.check_output(
+				['hostname', '-I'],
+				stderr=subprocess.DEVNULL,
+				text=True,
+				timeout=2
+			).split()
+			if addresses:
+				status['ip_address'] = addresses[0]
+		except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+			pass
+	try:
+		output = subprocess.check_output(
 			['wpa_cli', '-i', interface, 'status'],
 			stderr=subprocess.DEVNULL,
 			text=True,
@@ -452,6 +492,23 @@ def get_wifi_status():
 				status['wpa_state'] = value
 			elif key == 'ip_address':
 				status['ip_address'] = value
+	except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+		pass
+	try:
+		output = subprocess.check_output(
+			['iw', 'dev', interface, 'link'],
+			stderr=subprocess.DEVNULL,
+			text=True,
+			timeout=2
+		)
+		for line in output.splitlines():
+			stripped = line.strip()
+			if stripped.startswith('Connected to '):
+				status['bssid'] = status['bssid'] or stripped.split()[2]
+			elif stripped.startswith('SSID:'):
+				status['ssid'] = status['ssid'] or stripped.partition(':')[2].strip()
+		if status['bssid']:
+			status['wpa_state'] = status['wpa_state'] or 'COMPLETED'
 	except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
 		pass
 	return status
