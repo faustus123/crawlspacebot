@@ -21,12 +21,7 @@ from PIL import ImageDraw
 from PIL import ImageFont
 
 
-# Reduces the jitter on the servos
-os.environ["GPIOZERO_PIN_FACTORY"] = "pigpio"
-# os.system("sudo pigpiod")
-
-
-import RPi.GPIO as GPIO
+# Use gpiozero's lgpio backend. pigpio/pigpiod does not support the Pi 5 RP1 GPIO.
 from gpiozero import DigitalOutputDevice, PWMOutputDevice, Servo
 
 
@@ -100,7 +95,6 @@ headlight_power = 0.5
 headlight_on = False
 raspi_status = []
 
-GPIO.setmode( GPIO.BCM )
 left_enable = PWMOutputDevice(pin_ENA, frequency=2000)
 right_enable = PWMOutputDevice(pin_ENB, frequency=2000)
 left_in1 = DigitalOutputDevice(pin_IN1)
@@ -108,9 +102,7 @@ left_in2 = DigitalOutputDevice(pin_IN2)
 right_in3 = DigitalOutputDevice(pin_IN3)
 right_in4 = DigitalOutputDevice(pin_IN4)
 headlight = PWMOutputDevice(pinHeadlight, frequency=2000)
-
-GPIO.setup( pinLaser, GPIO.OUT )
-GPIO.output(pinLaser, True)  # high is off
+laser = DigitalOutputDevice(pinLaser, active_high=False, initial_value=False)
 
 # Initialize onboard display
 RST = None     # on the PiOLED this pin isnt used
@@ -744,11 +736,11 @@ while not Done:
 		mess = 'Stopping motors'
 
 	elif command.startswith('set_laser_on'):
-		GPIO.output(pinLaser, False)
+		laser.on()
 		mess = "Laser on"
 
 	elif command.startswith('set_laser_off'):
-		GPIO.output(pinLaser, True)
+		laser.off()
 		mess = "Laser off"
 
 	elif command.startswith('set_headlight_on'):
@@ -796,4 +788,4 @@ left_in2.close()
 right_in3.close()
 right_in4.close()
 headlight.close()
-GPIO.cleanup()
+laser.close()

@@ -48,16 +48,18 @@ Interface Options -> Serial -> enable serial port hardware
 
 ~~~bash
 sudo apt install python3-zmq
-sudo apt install python3-pigpio
+sudo apt install python3-gpiozero python3-lgpio
 sudo apt install python3-pil
 sudo apt install git
-
-sudo systemctl enable --now pigpiod
   
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 python -m pip install Adafruit_GPIO Adafruit_SSD1306
 ~~~
+
+On Raspberry Pi 5, do not install or start `pigpiod`. The pigpio daemon does
+not support the Pi 5 RP1 GPIO interface. This project uses gpiozero with the
+lgpio backend for motor PWM and digital outputs.
 
 - Checkout the custom software in the home directory of the pi account:
 
