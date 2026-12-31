@@ -74,6 +74,13 @@ crontab crawlspacebot/crontab.pi
 Run manually with `python3 crawlspacebot.py -v` to print telemetry every
 2 seconds. Repeat `-v` (`-vv`) for higher verbosity; the default is level 1.
 Press Ctrl-C to stop the robot controller and motors cleanly.
+Automatic Wi-Fi reassociation is disabled unless `--reassociate` is added.
+
+Use `python3 crawlspacebot.py --no-video` on the robot to run controls and
+telemetry without starting `rpicam-vid`. Use
+`python3 crawlspacebot_control.py 192.168.1.2 --no-video` on the desktop to
+print telemetry and control RTT in the terminal without connecting to the
+video stream.
 
 This should setup a crontab with the following line:
 ~~~

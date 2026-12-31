@@ -6,6 +6,7 @@
 import zmq
 import time
 import sys
+import argparse
 import hid
 import threading
 import signal
@@ -17,14 +18,18 @@ except ImportError:
 	cv2 = None
 	np = None
 
-host = "192.168.1.2"
+parser = argparse.ArgumentParser(description='Crawlspace robot desktop controller')
+parser.add_argument('host', nargs='?', default='192.168.1.2', help='robot IP address')
+parser.add_argument('--no-video', action='store_true', help='disable video connection and show terminal telemetry')
+args = parser.parse_args()
+host = args.host
+no_video = args.no_video
+
 CONTROL_PORT = 7141
 TELEMETRY_PORT = 7142
 VIDEO_PORT = 7140
 
-if len(sys.argv) > 1:
-	host = sys.argv[1]
-	print("Setting host to: %s" % host)
+print("Setting host to: %s" % host)
 
 
 camera_angleH_center =  0.208
@@ -112,8 +117,9 @@ message = SendCommand('set_emergency_pusher_angle %f' % (emergency_pusher_angle)
 message = SendCommand('set_tread_power %f %f' % (treadL, treadR))
 
 # Start video stream on robot
-message = SendCommand('start_video_stream')
-print(message)
+if not no_video:
+	message = SendCommand('start_video_stream')
+	print(message)
 
 telemetry = {}
 telemetry_lock = threading.Lock()
@@ -279,6 +285,36 @@ def controller_thread():
 
 threading.Thread(target=controller_thread, daemon=True).start()
 
+if no_video:
+	print('Video disabled; reporting telemetry and control latency')
+	try:
+		while True:
+			time.sleep(2)
+			with telemetry_lock:
+				current = dict(telemetry)
+				telemetry_age = time.monotonic() - telemetry_received_at
+			status = 'live' if telemetry and telemetry_age <= 6.0 else 'stale'
+			print(
+				'Telemetry: %s | RTT: %s | CPU: %s | RAM: %s MB | '
+				'RX/TX: %s/%s bytes/2s | RSSI: %s dBm | Gateway: %s | '
+				'Wi-Fi: %s | IP: %s'
+				% (
+					status,
+					'%.1f ms' % latency_ms if latency_ms is not None else 'timeout',
+					current.get('cpu_percent', 'n/a'),
+					current.get('available_ram_mb', 'n/a'),
+					current.get('rx_bytes_per_2s', 'n/a'),
+					current.get('tx_bytes_per_2s', 'n/a'),
+					current.get('wifi_rssi_dbm', 'n/a'),
+					'reachable' if current.get('wifi_gateway_reachable') else 'unreachable',
+					current.get('wifi_status', {}).get('wpa_state', 'n/a'),
+					current.get('wifi_status', {}).get('ip_address', 'n/a')
+				)
+			)
+	except KeyboardInterrupt:
+		SendCommand('stop_motors', False)
+	raise SystemExit(0)
+
 if cv2 is None or np is None:
 	print('OpenCV and NumPy are required: pip install opencv-python numpy')
 	raise SystemExit(1)
@@ -340,6 +376,12 @@ try:
 			"Wi-Fi RSSI: %s" % ("%s dBm" % current['wifi_rssi_dbm'] if current.get('wifi_rssi_dbm') is not None else "n/a"),
 			"Gateway: %s" % ("reachable" if current.get('wifi_gateway_reachable') else "unreachable"),
 			"Wi-Fi reassociate attempts: %s" % current.get('wifi_reconnect_attempts', 0),
+			"Wi-Fi state: %s" % current.get('wifi_status', {}).get('wpa_state', 'n/a'),
+			"Wi-Fi SSID/BSSID: %s / %s" % (
+				current.get('wifi_status', {}).get('ssid', 'n/a'),
+				current.get('wifi_status', {}).get('bssid', 'n/a')
+			),
+			"Video TCP connections: %s" % current.get('video_tcp_connections', 'n/a'),
 			"Target FPS: %s" % (current.get('target_fps', 'n/a')),
 		]
 		y = 28

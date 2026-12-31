@@ -37,8 +37,20 @@ parser.add_argument(
 	default=1,
 	help='increase output verbosity (repeat for more detail)'
 )
+parser.add_argument(
+	'--reassociate',
+	action='store_true',
+	help='allow automatic Wi-Fi reassociation after repeated gateway failures'
+)
+parser.add_argument(
+	'--no-video',
+	action='store_true',
+	help='disable camera streaming and video process management'
+)
 args = parser.parse_args()
 verbosity = args.verbose
+allow_reassociate = args.reassociate
+no_video = args.no_video
 
 
 CONTROL_PORT = 7141
@@ -309,6 +321,9 @@ def video_stream_monitoring_thread():
 	global video_stream_proc
 	global Done
 	while not Done:
+		if no_video:
+			time.sleep(3)
+			continue
 		if video_stream_proc:
 			processRunning = video_stream_proc.poll() is None
 			if not processRunning:
@@ -340,7 +355,7 @@ def get_network_stats():
 			interface, values = line.split(':', 1)
 			interface = interface.strip()
 			fields = values.split()
-			if interface.startswith('wl') or interface.startswith('en'):
+			if interface != 'lo' and (interface.startswith('wl') or interface.startswith('en') or interface.startswith('eth')):
 				rx_bytes += int(fields[0])
 				tx_bytes += int(fields[8])
 	except (OSError, ValueError, IndexError):
@@ -351,6 +366,7 @@ def get_network_stats():
 previous_network = get_network_stats()
 gateway_failures = 0
 wifi_reconnect_attempts = 0
+last_known_gateway = None
 
 
 def get_wifi_interface():
@@ -379,12 +395,14 @@ def get_wifi_rssi():
 
 
 def get_gateway_status():
-	gateway = None
+	global last_known_gateway
+	gateway = last_known_gateway
 	try:
 		for line in open('/proc/net/route'):
 			fields = line.split()
 			if len(fields) >= 8 and fields[1] == '00000000' and int(fields[3], 16) & 0x3:
 				gateway = '.'.join(str(int(fields[2][i:i+2], 16)) for i in range(6, -1, -2))
+				last_known_gateway = gateway
 				break
 	except (OSError, ValueError, IndexError):
 		pass
@@ -412,6 +430,46 @@ def get_wifi_link_state():
 		return 'unknown'
 
 
+def get_wifi_status():
+	interface = get_wifi_interface()
+	status = {'interface': interface, 'ssid': None, 'bssid': None, 'wpa_state': None, 'ip_address': None}
+	try:
+		output = subprocess.check_output(
+			['wpa_cli', '-i', interface, 'status'],
+			stderr=subprocess.DEVNULL,
+			text=True,
+			timeout=2
+		)
+		for line in output.splitlines():
+			key, sep, value = line.partition('=')
+			if not sep:
+				continue
+			if key == 'ssid':
+				status['ssid'] = value
+			elif key == 'bssid':
+				status['bssid'] = value
+			elif key == 'wpa_state':
+				status['wpa_state'] = value
+			elif key == 'ip_address':
+				status['ip_address'] = value
+	except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+		pass
+	return status
+
+
+def get_video_connection_count():
+	try:
+		port_hex = format(VIDEO_PORT, '04X')
+		count = 0
+		for line in open('/proc/net/tcp'):
+			fields = line.split()
+			if len(fields) >= 4 and fields[1].endswith(':{}'.format(port_hex)) and fields[3] == '01':
+				count += 1
+		return count
+	except (OSError, ValueError, IndexError):
+		return None
+
+
 def telemetry_thread():
 	global Done, gateway_failures, wifi_reconnect_attempts
 	publisher = context.socket(zmq.PUB)
@@ -424,7 +482,7 @@ def telemetry_thread():
 			gateway_failures = 0
 		else:
 			gateway_failures += 1
-			if gateway_failures == 3:
+			if allow_reassociate and gateway_failures == 3:
 				try:
 					subprocess.run(
 						['wpa_cli', '-i', get_wifi_interface(), 'reassociate'],
@@ -470,8 +528,10 @@ def telemetry_thread():
 			'wifi_gateway': gateway,
 			'wifi_gateway_reachable': gateway_reachable,
 			'wifi_reconnect_attempts': wifi_reconnect_attempts,
-			'video_running': bool(video_stream_proc and video_stream_proc.poll() is None),
-			'target_fps': int(video_modes[video_mode_idx % len(video_modes)].split('framerate ')[1].split()[0]) if 'framerate ' in video_modes[video_mode_idx % len(video_modes)] else None,
+			'wifi_status': get_wifi_status(),
+			'video_tcp_connections': get_video_connection_count(),
+			'video_running': False if no_video else bool(video_stream_proc and video_stream_proc.poll() is None),
+			'target_fps': None if no_video else (int(video_modes[video_mode_idx % len(video_modes)].split('framerate ')[1].split()[0]) if 'framerate ' in video_modes[video_mode_idx % len(video_modes)] else None),
 		}
 		publisher.send_json(payload)
 		if verbosity >= 2:
@@ -521,7 +581,8 @@ socket.bind("tcp://*:%d" % CONTROL_PORT)
 
 print("Listening on port %d ..." % CONTROL_PORT)
 
-StartVideoStream()
+if not no_video:
+	StartVideoStream()
 StartAllThreads()
 
 def request_shutdown(signum, frame):
@@ -560,6 +621,12 @@ while not Done:
 		mess = "Quitting ..."
 
 	elif command.startswith('start_video_stream'):
+		if no_video:
+			mess = 'Video disabled by --no-video'
+			print(mess)
+			if sequence != "0":
+				socket.send_multipart([client_id, sequence.encode(), mess.encode()])
+			continue
 		print(video_stream_proc)
 		if video_stream_proc and video_stream_proc.poll() is None:
 			mess = 'Video stream already started. Start request ignored'
@@ -578,6 +645,12 @@ while not Done:
 			mess = 'Video stream not started. Stop request ignored'
 
 	elif command.startswith('change_video_mode'):
+		if no_video:
+			mess = 'Video disabled by --no-video'
+			print(mess)
+			if sequence != "0":
+				socket.send_multipart([client_id, sequence.encode(), mess.encode()])
+			continue
 		video_mode_idx += 1
 		video_mode = video_modes[video_mode_idx % len(video_modes)]
 		print('Restarting video stream in mode: '+video_mode)
