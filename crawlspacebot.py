@@ -20,9 +20,11 @@ from PIL import ImageFont
 try:
 	from luma.core.interface.serial import i2c
 	from luma.oled.device import ssd1306
+	from luma.core.error import DeviceNotFoundError
 except ImportError:
 	i2c = None
 	ssd1306 = None
+	DeviceNotFoundError = RuntimeError
 
 
 # Use gpiozero's lgpio backend. pigpio/pigpiod does not support the Pi 5 RP1 GPIO.
@@ -46,10 +48,16 @@ parser.add_argument(
 	action='store_true',
 	help='disable camera streaming and video process management'
 )
+parser.add_argument(
+	'--no-robot-hardware',
+	action='store_true',
+	help='disable GPIO, servos, motors, laser, and headlight for telemetry-only testing'
+)
 args = parser.parse_args()
 verbosity = args.verbose
 allow_reassociate = args.reassociate
 no_video = args.no_video
+no_robot_hardware = args.no_robot_hardware
 
 
 CONTROL_PORT = 7141
@@ -70,14 +78,27 @@ pinHeadlight = 17
 # Emergency pusher
 pinEmergencyPusher = 22
 
-servoH = Servo( pinH )
-servoV = Servo( pinV )
-servoH.mid()
-servoV.mid()
+servoH = None
+servoV = None
+servoEmergencyPusher = None
+if not no_robot_hardware:
+	try:
+		servoH = Servo(pinH)
+		servoV = Servo(pinV)
+		servoH.mid()
+		servoV.mid()
+	except (OSError, RuntimeError) as error:
+		print('Camera servos unavailable: {}'.format(error))
+		servoH = None
+		servoV = None
 
 # Emergency pusher is type UCTRONICS 270 degree servo.
 # it has a min/max pulse width range of 0.5/2.5 ms
-servoEmergencyPusher = Servo( pinEmergencyPusher, min_pulse_width=0.0005, max_pulse_width=0.0025, initial_value=-0.9 )
+if not no_robot_hardware and servoEmergencyPusher is None:
+	try:
+		servoEmergencyPusher = Servo(pinEmergencyPusher, min_pulse_width=0.0005, max_pulse_width=0.0025, initial_value=-0.9)
+	except (OSError, RuntimeError) as error:
+		print('Emergency pusher unavailable: {}'.format(error))
 
 # tread DC motor control
 pin_ENA = 18 # grey    <--|
@@ -99,14 +120,26 @@ headlight_power = 0.5
 headlight_on = False
 raspi_status = []
 
-left_enable = PWMOutputDevice(pin_ENA, frequency=2000)
-right_enable = PWMOutputDevice(pin_ENB, frequency=2000)
-left_in1 = DigitalOutputDevice(pin_IN1)
-left_in2 = DigitalOutputDevice(pin_IN2)
-right_in3 = DigitalOutputDevice(pin_IN3)
-right_in4 = DigitalOutputDevice(pin_IN4)
-headlight = PWMOutputDevice(pinHeadlight, frequency=2000)
-laser = DigitalOutputDevice(pinLaser, active_high=False, initial_value=False)
+left_enable = None
+right_enable = None
+left_in1 = None
+left_in2 = None
+right_in3 = None
+right_in4 = None
+headlight = None
+laser = None
+if not no_robot_hardware:
+	try:
+		left_enable = PWMOutputDevice(pin_ENA, frequency=2000)
+		right_enable = PWMOutputDevice(pin_ENB, frequency=2000)
+		left_in1 = DigitalOutputDevice(pin_IN1)
+		left_in2 = DigitalOutputDevice(pin_IN2)
+		right_in3 = DigitalOutputDevice(pin_IN3)
+		right_in4 = DigitalOutputDevice(pin_IN4)
+		headlight = PWMOutputDevice(pinHeadlight, frequency=2000)
+		laser = DigitalOutputDevice(pinLaser, active_high=False, initial_value=False)
+	except (OSError, RuntimeError) as error:
+		print('Motor/headlight/laser hardware unavailable: {}'.format(error))
 
 # Initialize onboard display
 padding=-2
@@ -115,10 +148,10 @@ disp = None
 width = 128
 height = 32
 try:
-	if i2c is not None and ssd1306 is not None:
+	if not no_robot_hardware and i2c is not None and ssd1306 is not None:
 		serial = i2c(port=1, address=0x3C)
 		disp = ssd1306(serial)
-except (OSError, RuntimeError) as error:
+except (OSError, RuntimeError, DeviceNotFoundError) as error:
 	print('Onboard display unavailable: {}'.format(error))
 image = Image.new('1', (width, height))
 draw = ImageDraw.Draw(image) # Get drawing object to draw on image.
@@ -227,6 +260,8 @@ def SetMotorPower(powerL, powerR):
 	power_left = max(-1.0, min(float(powerL), 1.0))
 	power_right = max(-1.0, min(float(powerR), 1.0))
 	motors_stopped = False
+	if left_enable is None:
+		return
 	left_in1.value = power_left < 0.0
 	left_in2.value = power_left > 0.0
 	right_in3.value = power_right > 0.0
@@ -238,6 +273,8 @@ def SetMotorPower(powerL, powerR):
 def StopMotors():
 	global motors_stopped
 	motors_stopped = True
+	if left_enable is None:
+		return
 	left_enable.off()
 	right_enable.off()
 	left_in1.off()
@@ -712,22 +749,30 @@ while not Done:
 	elif command.startswith('set_camera_angles'):
 		[angleH, angleV] = command.split()[1:]
 		mess = 'Setting camera angles to ' + angleH + ', ' + angleV
-		servoH.value = float(angleH)
-		servoV.value = float(angleV)
+		if servoH is not None:
+			servoH.value = float(angleH)
+			servoV.value = float(angleV)
+		else:
+			mess = 'Camera servos unavailable'
 
 	elif command.startswith('stop_camera_servos'):
 		mess = 'Stopping camera servos'
-		servoH.detach()
-		servoV.detach()
+		if servoH is not None:
+			servoH.detach()
+			servoV.detach()
 
 	elif command.startswith('set_emergency_pusher_angle'):
 		angle_emergency_pusher = command.split()[1]
 		mess = 'Setting emergency pusher angle to ' + angle_emergency_pusher
-		servoEmergencyPusher.value = float(angle_emergency_pusher)
+		if servoEmergencyPusher is not None:
+			servoEmergencyPusher.value = float(angle_emergency_pusher)
+		else:
+			mess = 'Emergency pusher unavailable'
 
 	elif command.startswith('stop_emergency_pusher_servo'):
 		mess = 'Stopping emergency pusher servo'
-		servoEmergencyPusher.detach()
+		if servoEmergencyPusher is not None:
+			servoEmergencyPusher.detach()
 
 	elif command.startswith('set_tread_power'):
 		[powerL, powerR] = command.split()[1:]
@@ -739,26 +784,38 @@ while not Done:
 		mess = 'Stopping motors'
 
 	elif command.startswith('set_laser_on'):
-		laser.on()
-		mess = "Laser on"
+		if laser is not None:
+			laser.on()
+			mess = "Laser on"
+		else:
+			mess = "Laser unavailable"
 
 	elif command.startswith('set_laser_off'):
-		laser.off()
-		mess = "Laser off"
+		if laser is not None:
+			laser.off()
+			mess = "Laser off"
+		else:
+			mess = "Laser unavailable"
 
 	elif command.startswith('set_headlight_on'):
 		headlight_on = True
-		headlight.value = headlight_power
-		mess = "Headlight on"
+		if headlight is not None:
+			headlight.value = headlight_power
+			mess = "Headlight on"
+		else:
+			mess = "Headlight unavailable"
 
 	elif command.startswith('set_headlight_off'):
 		headlight_on = False
-		headlight.off()
-		mess = "Headlight off"
+		if headlight is not None:
+			headlight.off()
+			mess = "Headlight off"
+		else:
+			mess = "Headlight unavailable"
 
 	elif command.startswith('set_headlight_power'):
 		headlight_power = max(0.0, min(float(command.split()[1]), 1.0))
-		if headlight_on:
+		if headlight_on and headlight is not None:
 			headlight.value = headlight_power
 		mess = "Headlight power set to %f" % headlight_power
 
@@ -784,11 +841,25 @@ if video_stream_proc and video_stream_proc.poll() is None:
 	except subprocess.TimeoutExpired:
 		video_stream_proc.kill()
 		video_stream_proc.wait()
-left_enable.close()
-right_enable.close()
-left_in1.close()
-left_in2.close()
-right_in3.close()
-right_in4.close()
-headlight.close()
-laser.close()
+if left_enable is not None:
+	left_enable.close()
+if right_enable is not None:
+	right_enable.close()
+if left_in1 is not None:
+	left_in1.close()
+if left_in2 is not None:
+	left_in2.close()
+if right_in3 is not None:
+	right_in3.close()
+if right_in4 is not None:
+	right_in4.close()
+if headlight is not None:
+	headlight.close()
+if laser is not None:
+	laser.close()
+if servoH is not None:
+	servoH.close()
+if servoV is not None:
+	servoV.close()
+if servoEmergencyPusher is not None:
+	servoEmergencyPusher.close()

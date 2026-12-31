@@ -78,6 +78,9 @@ Run manually with `python3 crawlspacebot.py -v` to print telemetry every
 Press Ctrl-C to stop the robot controller and motors cleanly.
 Automatic Wi-Fi reassociation is disabled unless `--reassociate` is added.
 
+Use `python3 crawlspacebot.py --no-robot-hardware --no-video -v` for a
+telemetry-only test with no servos, motors, laser, headlight, or I2C display.
+
 Use `python3 crawlspacebot.py --no-video` on the robot to run controls and
 telemetry without starting `rpicam-vid`. Use
 `python3 crawlspacebot_control.py 192.168.1.2 --no-video` on the desktop to
